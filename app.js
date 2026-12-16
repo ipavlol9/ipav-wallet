@@ -1,0 +1,871 @@
+'use strict';
+(() => {
+  /* ---------- helpers ---------- */
+  const KEY = 'vi.costtracker.v1';
+  const pad = n => String(n).padStart(2, '0');
+  const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const today0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  const weekStart = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sum = (arr, f = x => x.amount) => arr.reduce((s, x) => s + (+f(x) || 0), 0);
+  const dfmt = (d, o) => d.toLocaleDateString('en-GB', o);
+  const mkey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+
+  // Full amounts, e.g. 866,000 vnđ
+  function VND(n) { n = Math.round(n || 0); return (n < 0 ? '−' : '') + Math.abs(n).toLocaleString('en-US') + ' vnđ'; }
+  const fmtIn = n => (n || n === 0) && !isNaN(n) ? Math.round(n).toLocaleString('en-US') : '';
+  // Accepts "80000", "80,000", "80k", "1.5tr", "1tr2", "2m", "50k+30k", "-200k"
+  function parseAmount(str) {
+    if (typeof str === 'number') return str;
+    let s = String(str || '').toLowerCase().replace(/[\s₫]/g, '').replace(/vnđ|vnd|đ/g, '');
+    let neg = false;
+    if (s.startsWith('-') || s.startsWith('−')) { neg = true; s = s.slice(1); }
+    const parts = s.split('+').filter(Boolean);
+    if (!parts.length) return NaN;
+    let total = 0;
+    for (const p of parts) {
+      const m = p.match(/^(\d+(?:[.,]\d+)?)(k|tr|m|b|ty|tỷ)(\d*)$/);
+      if (m) {
+        const mult = { k: 1e3, tr: 1e6, m: 1e6, b: 1e9, ty: 1e9, 'tỷ': 1e9 }[m[2]];
+        let v = parseFloat(m[1].replace(',', '.'));
+        if (m[3]) v += parseFloat('0.' + m[3]);
+        total += v * mult;
+      } else if (/^[\d.,]+$/.test(p)) {
+        total += parseInt(p.replace(/[.,]/g, ''), 10);
+      } else return NaN;
+    }
+    return Math.round(neg ? -total : total);
+  }
+
+  /* ---------- Shiba stickers ---------- */
+  const STICKERS = ['s00', 's01', 's02', 's03', 's10', 's11', 's12', 's13', 's20', 's21', 's22', 's23', 's30', 's31', 's32', 's33'];
+  const ICON = { account: 's03', transfer: 's32', adjust: 's13', backup: 's01', empty: 's23', goal: 's31', fundIn: 's12', fundOut: 's21', dream: 's22', journal: 's30', exportI: 's01', importI: 's03', csv: 's10' };
+  const MOODS = ['s21', 's10', 's00', 's12', 's11'];
+  const CAT_ICON = { an: 's02', cafe: 's12', ent: 's11', hang: 's32', pers: 's30', util: 's10', item: 's03', ex: 's13', monthly: 's21', ao: 's20', learn: 's00', travel: 's22', hosp: 's23' };
+  const FUND_ICON = { wish: 's31', shiba: 's33', fund: 's00' };
+  const st = (k, cls = 'st') => `<img class="${cls}" src="icons/shiba/${STICKERS.includes(k) ? k : 's00'}.png" alt="">`;
+  const picker = (name, sel) => `<div class="pick" role="radiogroup" aria-label="Icon">${STICKERS.map(k => `<label><input type="radio" name="${name}" value="${k}" ${k === sel ? 'checked' : ''}><span>${st(k)}</span></label>`).join('')}</div>`;
+
+  /* ---------- data ---------- */
+  const DEF_CATS = [
+    ['an', 'Ăn uống'], ['cafe', 'Cafe & Trà (sữa)'], ['ent', 'Entertain'], ['hang', 'Hangout'],
+    ['pers', 'Personal'], ['util', 'Utilities'], ['item', 'Item/Tool'], ['ex', 'Exercise'],
+    ['monthly', 'Monthly expenses'], ['ao', 'Áo quần'], ['learn', 'Learning'], ['travel', 'Travel'], ['hosp', 'Hospitality']
+  ].map(([id, name]) => ({ id, name, icon: CAT_ICON[id], kind: 'expense' }));
+
+  function fresh() {
+    return {
+      version: 2,
+      settings: { name: '', mainFundId: null },
+      accounts: [{ id: 'cash', name: 'Cash', initial: 0, created: Date.now() }],
+      categories: DEF_CATS.map(c => ({ ...c })),
+      transactions: [], funds: [], fundMoves: [],
+      months: {}, weeks: {}, dreams: [], journal: [],
+      meta: { lastBackup: null, created: Date.now() }
+    };
+  }
+  function migrate(o) {
+    const d = Object.assign(fresh(), o || {});
+    d.settings = Object.assign(fresh().settings, (o && o.settings) || {});
+    d.meta = Object.assign(fresh().meta, (o && o.meta) || {});
+    for (const k of ['accounts', 'categories', 'transactions', 'funds', 'fundMoves', 'dreams', 'journal']) if (!Array.isArray(d[k])) d[k] = fresh()[k];
+    for (const k of ['months', 'weeks']) if (!d[k] || typeof d[k] !== 'object' || Array.isArray(d[k])) d[k] = {};
+    for (const c of d.categories) if (!STICKERS.includes(c.icon)) c.icon = CAT_ICON[c.id] || 's00';
+    for (const f of d.funds) if (!STICKERS.includes(f.icon)) f.icon = FUND_ICON[f.id] || 's31';
+    delete d.settings.weeklyBudget;
+    d.version = 2;
+    return d;
+  }
+  function load() {
+    try { const raw = localStorage.getItem(KEY); return raw ? migrate(JSON.parse(raw)) : fresh(); }
+    catch (e) { return fresh(); }
+  }
+  let D = load();
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(D)); }
+    catch (e) { toast('Could not save. Is storage full?'); }
+  }
+  let saveTimer = null;
+  const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; save(); }, 400); };
+  const flush = () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; save(); } };
+
+  const S = { tab: 'home', actMode: 'week', weekOff: 0, monthOff: 0, dreamMode: 'dreams', lastAcc: null };
+
+  const cat = id => D.categories.find(c => c.id === id);
+  const acc = id => D.accounts.find(a => a.id === id) || { name: '(deleted)' };
+  const fund = id => D.funds.find(f => f.id === id);
+
+  function accBalance(a) {
+    let b = +a.initial || 0;
+    for (const t of D.transactions) {
+      if (t.type === 'transfer') {
+        if (t.accountId === a.id) b -= t.amount;
+        if (t.toAccountId === a.id) b += t.amount;
+      } else if (t.accountId === a.id) {
+        if (t.type === 'expense') b -= t.amount;
+        else if (t.type === 'income' || t.type === 'adjust') b += t.amount;
+      }
+    }
+    return b;
+  }
+  const fundBalance = f => sum(D.fundMoves.filter(m => m.fundId === f.id));
+  function totals() {
+    const total = sum(D.accounts, accBalance);
+    const saved = sum(D.funds, fundBalance);
+    return { total, saved, usable: total - saved };
+  }
+
+  function weekRange(off) { const s = addDays(weekStart(new Date()), off * 7); return [s, addDays(s, 7)]; }
+  function monthRange(off) { const n = new Date(); const s = new Date(n.getFullYear(), n.getMonth() + off, 1); return [s, new Date(s.getFullYear(), s.getMonth() + 1, 1)]; }
+  function txIn(s, e, type) { const a = iso(s), b = iso(e); return D.transactions.filter(t => (!type || t.type === type) && t.date >= a && t.date < b); }
+  function movesIn(s, e) { const a = iso(s), b = iso(e); return D.fundMoves.filter(m => m.date >= a && m.date < b); }
+  const sortTx = arr => arr.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
+  const rangeLabel = (s, e) => `${dfmt(s, { day: 'numeric', month: 'short' })} – ${dfmt(addDays(e, -1), { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  function dayLabel(d) {
+    const t = iso(new Date()), y = iso(addDays(new Date(), -1));
+    if (d === t) return 'Today';
+    if (d === y) return 'Yesterday';
+    return dfmt(parseISO(d), { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+
+  /* ---------- UI pieces ---------- */
+  // Bars carry no numbers (full amounts don't fit); tap a bar to see its amount in the caption.
+  function chart(items, line) {
+    const max = Math.max(1, line || 0, ...items.map(i => i.v));
+    const sel = items.findIndex(i => i.cur) >= 0 ? items.findIndex(i => i.cur) : items.length - 1;
+    return `<div class="plot">${line ? `<div class="budget-line" style="bottom:${line / max * 100}%"><span>Budget ${VND(line)}</span></div>` : ''}
+      ${items.map((i, n) => `<div class="col ${i.cur ? 'cur' : ''} ${n === sel ? 'sel' : ''} ${line && i.v > line ? 'over' : ''}" data-action="bar" data-cap="${esc(i.cap + ': ' + VND(i.v))}" role="button" aria-label="${esc(i.cap + ': ' + VND(i.v))}"><div class="fill" style="height:${i.v ? Math.max(3, i.v / max * 100) : 0}%"></div></div>`).join('')}
+    </div><div class="xlabels">${items.map(i => `<span class="${i.cur ? 'cur' : ''}">${esc(i.l)}</span>`).join('')}</div>
+    <p class="chart-cap">${esc(items[sel].cap + ': ' + VND(items[sel].v))}</p>`;
+  }
+  function ring(p) {
+    const r = 30, c = 2 * Math.PI * r, v = Math.max(0, Math.min(1, p));
+    return `<div class="ring-wrap"><svg class="ring" viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="${r}" class="ring-bg"/><circle cx="36" cy="36" r="${r}" class="ring-fg" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v)}"/></svg><span class="ring-txt">${Math.round(p * 100)}%</span></div>`;
+  }
+  function txRow(t) {
+    let icon, title, sub, amt;
+    if (t.type === 'transfer') {
+      icon = ICON.transfer; title = 'Transfer'; sub = `${acc(t.accountId).name} → ${acc(t.toAccountId).name}`; amt = VND(t.amount);
+    } else if (t.type === 'adjust') {
+      icon = ICON.adjust; title = 'Balance update'; sub = acc(t.accountId).name; amt = (t.amount >= 0 ? '+' : '') + VND(t.amount);
+    } else {
+      const c = cat(t.categoryId);
+      icon = c ? c.icon : 's00';
+      title = c ? c.name : (t.type === 'income' ? 'Income' : 'Cost');
+      sub = acc(t.accountId).name;
+      amt = (t.type === 'income' ? '+' : '−') + VND(t.amount);
+    }
+    if (t.note) sub += ' · ' + t.note;
+    return `<button class="row" data-action="edit-tx" data-id="${t.id}"><span class="emo">${st(icon)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(title)}</span><span class="row-sub" style="display:block">${esc(sub)}</span></span><span class="amt ${t.type}">${amt}</span></button>`;
+  }
+  function groupList(arr) {
+    const g = {};
+    for (const t of sortTx(arr)) (g[t.date] = g[t.date] || []).push(t);
+    return Object.entries(g).map(([d, ts]) => {
+      const sp = sum(ts.filter(t => t.type === 'expense'));
+      return `<div class="day"><div class="day-head"><span>${dayLabel(d)}</span><span>${sp ? '−' + VND(sp) : ''}</span></div><div class="list">${ts.map(txRow).join('')}</div></div>`;
+    }).join('');
+  }
+  function catBreakdown(exp) {
+    const total = sum(exp);
+    if (!total) return `<p class="empty-txt">No costs in this period.</p>`;
+    const g = {};
+    for (const t of exp) g[t.categoryId] = (g[t.categoryId] || 0) + t.amount;
+    return Object.entries(g).sort((a, b) => b[1] - a[1]).map(([id, v]) => {
+      const c = cat(id) || { name: 'Other', icon: 's00' }, p = v / total * 100;
+      return `<div class="cat-row"><span class="emo">${st(c.icon)}</span><div class="cat-main"><div class="cat-top"><span>${esc(c.name)}</span><span class="muted">${VND(v)} · ${Math.round(p)}%</span></div><div class="meter"><i style="width:${p}%"></i></div></div></div>`;
+    }).join('');
+  }
+  function goalCard(f) {
+    const bal = fundBalance(f), p = f.target ? bal / f.target : 0;
+    return `<button class="card goal" data-action="edit-fund" data-id="${f.id}">${ring(p)}<div class="row-main"><p class="label">Main goal</p><h3>${st(f.icon, 'st emo-inline')}${esc(f.name)}</h3><p class="hint" style="margin:0">${VND(bal)} of ${VND(f.target)}<br>${bal >= f.target ? 'Goal reached! 🎉' : VND(f.target - bal) + ' to go'}</p></div></button>`;
+  }
+
+  /* ---------- views ---------- */
+  function vHome() {
+    const { total, saved, usable } = totals();
+    const [ws, we] = weekRange(0);
+    const spent = sum(txIn(ws, we, 'expense'));
+    const [lws, lwe] = weekRange(-1);
+    const lastWeek = sum(txIn(lws, lwe, 'expense'));
+    const daysSoFar = Math.round((today0() - ws) / 864e5) + 1;
+    const h = new Date().getHours();
+    const greet = h < 11 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+    const main = fund(D.settings.mainFundId) || D.funds.find(f => f.target > 0);
+    const trend = [];
+    for (let i = -7; i <= 0; i++) {
+      const [s, e] = weekRange(i);
+      trend.push({ v: sum(txIn(s, e, 'expense')), l: `${s.getDate()}/${s.getMonth() + 1}`, cap: i === 0 ? 'This week' : `Week of ${dfmt(s, { day: 'numeric', month: 'short' })}`, cur: i === 0 });
+    }
+    const recent = sortTx(D.transactions).slice(0, 6);
+    return `
+    <header class="top"><div><p class="eyebrow">${dfmt(new Date(), { weekday: 'long', day: 'numeric', month: 'long' })}</p><h1>${greet}${D.settings.name ? ', ' + esc(D.settings.name) : ''}</h1></div>
+      <button class="icon-btn" data-action="settings" aria-label="Settings">⚙︎</button></header>
+    <section class="card hero">
+      <p class="label">Usable money</p>
+      <p class="big ${usable < 0 ? 'neg' : ''}">${VND(usable)}</p>
+      <div class="split"><div><p class="label">In accounts</p><p class="mid">${VND(total)}</p></div><div><p class="label">Saved in funds</p><p class="mid">${VND(saved)}</p></div></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>This week</h2><span class="muted small">${dfmt(ws, { day: 'numeric', month: 'short' })} – ${dfmt(addDays(we, -1), { day: 'numeric', month: 'short' })}</span></div>
+      <p class="big2">${VND(spent)}</p>
+      <p class="hint" style="margin-top:0">About ${VND(spent / daysSoFar)} a day so far · Last week ${VND(lastWeek)}</p>
+      ${chart(trend, 0)}
+    </section>
+    ${main ? goalCard(main) : `<button class="card empty" data-action="new-fund">${st(ICON.goal)}Create your first savings goal</button>`}
+    <section class="card">
+      <div class="card-head"><h2>Recent</h2>${recent.length ? `<button class="link" data-action="tab" data-tab="activity">See all</button>` : ''}</div>
+      ${recent.length ? `<div class="list">${recent.map(txRow).join('')}</div>` : `<p class="empty-txt">No entries yet. Tap ＋ to add your first cost.</p>`}
+    </section>`;
+  }
+
+  function vActivity() {
+    const week = S.actMode === 'week';
+    const off = week ? S.weekOff : S.monthOff;
+    const [s, e] = week ? weekRange(off) : monthRange(off);
+    const [ps, pe] = week ? weekRange(off - 1) : monthRange(off - 1);
+    const all = txIn(s, e);
+    const exp = all.filter(t => t.type === 'expense');
+    const spent = sum(exp);
+    const savedIn = sum(movesIn(s, e));
+    const prev = sum(txIn(ps, pe, 'expense'));
+    const t0 = today0();
+    const daysSoFar = t0 >= e ? Math.round((e - s) / 864e5) : t0 < s ? 0 : Math.round((t0 - s) / 864e5) + 1;
+
+    let title, sub, bars;
+    if (week) {
+      title = off === 0 ? 'This week' : off === -1 ? 'Last week' : `Week of ${dfmt(s, { day: 'numeric', month: 'short' })}`;
+      sub = rangeLabel(s, e);
+      bars = [];
+      const t = iso(new Date());
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(s, i);
+        bars.push({ v: sum(exp.filter(x => x.date === iso(d))), l: dfmt(d, { weekday: 'narrow' }), cap: dfmt(d, { weekday: 'long', day: 'numeric', month: 'short' }), cur: iso(d) === t });
+      }
+    } else {
+      title = dfmt(s, { month: 'long', year: 'numeric' });
+      sub = off === 0 ? 'This month' : off === -1 ? 'Last month' : '';
+      bars = [];
+      const cw = iso(weekStart(new Date()));
+      for (let w = weekStart(s); w < e; w = addDays(w, 7)) {
+        const a = w < s ? s : w, b = addDays(w, 7) > e ? e : addDays(w, 7);
+        const lbl = `${a.getDate()}–${addDays(b, -1).getDate()}`;
+        bars.push({ v: sum(exp.filter(x => x.date >= iso(a) && x.date < iso(b))), l: lbl, cap: `${lbl} ${dfmt(a, { month: 'short' })}`, cur: iso(w) === cw });
+      }
+    }
+    let delta = '';
+    if (prev && (spent || off < 0)) {
+      const ch = (spent - prev) / prev * 100;
+      delta = `<span class="delta ${ch > 0 ? 'up' : 'down'}">${ch > 0 ? '↑' : '↓'} ${Math.abs(Math.round(ch))}% vs ${week ? 'previous week' : 'previous month'} (${VND(prev)})</span>`;
+    }
+
+    let notes;
+    if (week) {
+      const k = iso(s);
+      const r = D.weeks[k] || {};
+      notes = `<section class="card"><div class="card-head"><h2>Week note</h2></div>
+        <textarea data-bind="weeks|${k}|note" placeholder="How did this week go? Anything to remember?">${esc(r.note)}</textarea></section>`;
+    } else {
+      const k = mkey(s);
+      const r = D.months[k] || {};
+      notes = `<section class="card"><div class="card-head"><h2>Month record</h2><span class="muted small">${esc(dfmt(s, { month: 'short', year: 'numeric' }))}</span></div>
+        <div class="moods" role="group" aria-label="Mood">${MOODS.map((m, i) => `<button class="mood ${r.mood === i + 1 ? 'on' : ''}" data-action="mood" data-key="${k}" data-val="${i + 1}" aria-label="Mood ${i + 1} of 5">${st(m)}</button>`).join('')}</div>
+        <label class="note-label" for="hl-${k}">Highlights</label>
+        <input id="hl-${k}" data-bind="months|${k}|highlights" value="${esc(r.highlights)}" placeholder="Trips, events, big buys…">
+        <label class="note-label" for="nt-${k}">Notes</label>
+        <textarea id="nt-${k}" data-bind="months|${k}|note" placeholder="What happened this month? Lessons, wins, plans…">${esc(r.note)}</textarea></section>`;
+    }
+
+    let history = '';
+    if (!week) {
+      const recs = [];
+      for (let i = 0; i > -24; i--) {
+        const [a, b] = monthRange(i);
+        const k = mkey(a), r = D.months[k] || {};
+        const sp = sum(txIn(a, b, 'expense')), sv = sum(movesIn(a, b));
+        if (i === 0 || sp || sv || r.note || r.highlights || r.mood) recs.push({ i, a, r, sp, sv });
+      }
+      history = `<div class="section-title"><h2>All months</h2></div><section class="card"><div class="list">${recs.map(x => `
+        <button class="row" data-action="goto-month" data-off="${x.i}"><span class="emo">${st(x.r.mood ? MOODS[x.r.mood - 1] : 's01')}</span>
+        <span class="row-main"><span class="row-title" style="display:block">${dfmt(x.a, { month: 'long', year: 'numeric' })}</span><span class="row-sub" style="display:block">${esc(x.r.highlights || (x.r.note || '').slice(0, 60) || 'No notes yet')}</span>
+        <span class="row-sub" style="display:block">Spent ${VND(x.sp)}${x.sv ? ` · Saved ${VND(x.sv)}` : ''}</span></span></button>`).join('')}</div></section>`;
+    }
+
+    return `
+    <header class="top"><div><p class="eyebrow">Activity</p><h1>${week ? 'Weekly' : 'Monthly'}</h1></div></header>
+    <div class="seg"><button class="${week ? 'on' : ''}" data-action="mode" data-mode="week">Week</button><button class="${!week ? 'on' : ''}" data-action="mode" data-mode="month">Month</button></div>
+    <div class="period">
+      <button class="nav" data-action="prev" aria-label="Previous">‹</button>
+      <button class="period-title" data-action="today"><h2>${esc(title)}</h2><p>${esc(sub)}</p></button>
+      <button class="nav" data-action="next" aria-label="Next" ${off >= 0 ? 'disabled' : ''}>›</button>
+    </div>
+    <section class="card">
+      <div class="stats">
+        <div class="stat"><p class="label">Spent</p><p class="v">${VND(spent)}</p></div>
+        <div class="stat"><p class="label">Daily average</p><p class="v">${VND(daysSoFar ? spent / daysSoFar : 0)}</p></div>
+        <div class="stat"><p class="label">Saved into funds</p><p class="v">${VND(savedIn)}</p></div>
+      </div>
+      ${delta}
+      ${chart(bars, 0)}
+    </section>
+    <section class="card"><div class="card-head"><h2>By category</h2></div>${catBreakdown(exp)}</section>
+    ${notes}
+    <div class="section-title"><h2>Entries</h2><span class="muted small">${all.length}</span></div>
+    ${all.length ? `<section class="card">${groupList(all)}</section>` : `<p class="empty-txt" style="margin:0 2px 14px">Nothing recorded in this ${week ? 'week' : 'month'}.</p>`}
+    ${history}`;
+  }
+
+  function vMoney() {
+    const { total, saved, usable } = totals();
+    const funds = D.funds.slice().sort((a, b) => (b.id === D.settings.mainFundId) - (a.id === D.settings.mainFundId));
+    return `
+    <header class="top"><div><p class="eyebrow">Accounts & savings</p><h1>Money</h1></div></header>
+    <section class="card">
+      <div class="stats">
+        <div class="stat"><p class="label">In accounts</p><p class="v">${VND(total)}</p></div>
+        <div class="stat"><p class="label">Saved in funds</p><p class="v">${VND(saved)}</p></div>
+        <div class="stat"><p class="label">Usable</p><p class="v ${usable < 0 ? 'neg' : 'pos'}">${VND(usable)}</p></div>
+      </div>
+    </section>
+    <div class="section-title"><h2>Accounts</h2><div class="btns"><button class="btn sm" data-action="transfer">⇄ Transfer</button><button class="btn sm" data-action="new-acc">＋ Add</button></div></div>
+    <button class="btn primary" style="width:100%;margin-bottom:12px" data-action="edit-balances">${st(ICON.adjust)}Edit balances</button>
+    <section class="card"><div class="list">${D.accounts.map(a => { const b = accBalance(a); return `
+      <button class="row" data-action="edit-acc" data-id="${a.id}"><span class="emo">${st(ICON.account)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(a.name)}</span></span><span class="amt ${b < 0 ? 'neg' : ''}">${VND(b)}</span></button>`; }).join('') || '<p class="empty-txt">No accounts yet.</p>'}</div></section>
+    <div class="section-title"><h2>Savings funds</h2><button class="btn sm primary" data-action="new-fund">＋ New fund</button></div>
+    ${funds.map(f => { const b = fundBalance(f), p = f.target ? Math.min(100, b / f.target * 100) : 0; return `
+      <section class="card">
+        <button class="fund-top" data-action="edit-fund" data-id="${f.id}" style="width:100%;text-align:left">
+          <span class="emo">${st(f.icon)}</span>
+          <span class="row-main"><span class="row-title" style="display:block">${esc(f.name)}${f.id === D.settings.mainFundId ? ' <span class="tag">Main</span>' : ''}</span><span class="fund-amt" style="display:block">${VND(b)}</span><span class="row-sub" style="display:block">${f.target ? `${Math.round(b / f.target * 100)}% of ${VND(f.target)}` : 'No target set'}</span></span>
+        </button>
+        ${f.target ? `<div class="meter lg"><i style="width:${p}%"></i></div>` : ''}
+        <div class="fund-actions"><button class="btn sm primary" data-action="fund-in" data-id="${f.id}">＋ Put in</button><button class="btn sm" data-action="fund-out" data-id="${f.id}">− Take out</button></div>
+      </section>`; }).join('') || `<button class="card empty" data-action="new-fund">${st(ICON.goal)}Create a savings fund</button>`}
+    <p class="fine">Funds set aside money that stays in your accounts. “Usable” is what's left after the funds.</p>`;
+  }
+
+  function vDreams() {
+    const m = S.dreamMode;
+    const seg = `<div class="seg">${[['dreams', 'Dreams'], ['wish', 'Wishlist'], ['journal', 'Journal']].map(([k, l]) => `<button class="${m === k ? 'on' : ''}" data-action="dmode" data-mode="${k}">${l}</button>`).join('')}</div>`;
+    let body = '';
+    if (m === 'dreams' || m === 'wish') {
+      const kind = m === 'dreams' ? 'dream' : 'wish';
+      const items = D.dreams.filter(d => d.kind === kind).sort((a, b) => (a.done - b.done) || (a.created || 0) - (b.created || 0));
+      const done = items.filter(d => d.done).length;
+      const progress = d => {
+        const f = fund(d.fundId);
+        if (!f) return '';
+        const b = fundBalance(f), goal = d.cost || f.target;
+        return goal ? `<div class="meter"><i style="width:${Math.min(100, b / goal * 100)}%"></i></div><p class="hint" style="margin-top:6px">${st(f.icon)} ${esc(f.name)}: ${VND(b)} of ${VND(goal)}</p>` : '';
+      };
+      if (kind === 'dream') {
+        body = items.map(d => `
+          <section class="card dream ${d.done ? 'done' : ''}">
+            <div class="dream-top"><span>${d.tag ? `<span class="tag">${esc(d.tag)}</span>` : ''}</span><button class="check ${d.done ? 'on' : ''}" data-action="toggle-done" data-id="${d.id}" aria-label="Mark done">✓</button></div>
+            <button class="dream-body" data-action="edit-dream" data-id="${d.id}"><h3>${esc(d.title)}</h3>${d.plan ? `<p>${esc(d.plan)}</p>` : ''}${d.cost ? `<p style="margin-top:6px">Est. ${VND(d.cost)}${d.when ? ' · ' + esc(d.when) : ''}</p>` : d.when ? `<p style="margin-top:6px">${esc(d.when)}</p>` : ''}${progress(d)}</button>
+          </section>`).join('');
+      } else {
+        body = items.length ? `<section class="card"><div class="list">${items.map(d => `
+          <div class="row ${d.done ? 'done' : ''}"><button class="check ${d.done ? 'on' : ''}" data-action="toggle-done" data-id="${d.id}" aria-label="Mark done">✓</button>
+          <button class="row-main" data-action="edit-dream" data-id="${d.id}" style="text-align:left"><span class="row-title wrap" style="display:block">${esc(d.title)}</span>${d.tag || d.cost ? `<span class="row-sub" style="display:block">${esc([d.tag, d.cost ? 'Est. ' + VND(d.cost) : ''].filter(Boolean).join(' · '))}</span>` : ''}</button></div>`).join('')}</div></section>` : '';
+      }
+      if (!items.length) body = `<button class="card empty" data-action="new-dream" data-kind="${kind}">${st(kind === 'dream' ? ICON.dream : ICON.goal)}${kind === 'dream' ? 'Write down your first dream' : 'Add places to go and things to do'}</button>`;
+      body = `<div class="section-title"><span class="muted small">${items.length ? `${done} of ${items.length} done` : ''}</span><button class="btn sm primary" data-action="new-dream" data-kind="${kind}">＋ Add</button></div>` + body;
+    } else {
+      const items = D.journal.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
+      body = `<div class="section-title"><span class="muted small">${items.length} entr${items.length === 1 ? 'y' : 'ies'}</span><button class="btn sm primary" data-action="new-journal">＋ New entry</button></div>` +
+        (items.map(j => `<button class="card journal" data-action="edit-journal" data-id="${j.id}"><span class="j-date">${dfmt(parseISO(j.date), { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}</span>${j.title ? `<h3 style="margin-top:4px">${esc(j.title)}</h3>` : ''}<p>${esc(j.text)}</p></button>`).join('') || `<button class="card empty" data-action="new-journal">${st(ICON.journal)}Notes, wishes and thoughts go here</button>`);
+    }
+    return `<header class="top"><div><p class="eyebrow">Dreams & notes</p><h1>${m === 'dreams' ? 'Dreams' : m === 'wish' ? 'Wishlist' : 'Journal'}</h1></div></header>${seg}${body}`;
+  }
+
+  const view = document.getElementById('view');
+  function render() {
+    view.innerHTML = ({ home: vHome, activity: vActivity, money: vMoney, dreams: vDreams })[S.tab]();
+    document.querySelectorAll('.tabbar [data-tab]').forEach(b => {
+      b.classList.toggle('on', b.dataset.tab === S.tab);
+      if (b.dataset.tab === S.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+  }
+
+  /* ---------- sheets ---------- */
+  const sheetRoot = document.getElementById('sheet-root');
+  function openSheet(title, body, mount) {
+    sheetRoot.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="grabber"></div><div class="sheet-head"><h2>${esc(title)}</h2><button class="icon-btn" data-action="close-sheet" aria-label="Close">✕</button></div><div class="sheet-body">${body}</div></div>`;
+    document.body.classList.add('locked');
+    requestAnimationFrame(() => requestAnimationFrame(() => sheetRoot.classList.add('open')));
+    if (mount) mount(sheetRoot.querySelector('.sheet-body'));
+  }
+  function closeSheet() {
+    sheetRoot.classList.remove('open');
+    document.body.classList.remove('locked');
+    setTimeout(() => { if (!sheetRoot.classList.contains('open')) sheetRoot.innerHTML = ''; }, 280);
+    render();
+  }
+  const accOptions = sel => D.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} · ${VND(accBalance(a))}</option>`).join('');
+  const amountHint = (inp, hint, def) => inp.addEventListener('input', () => { const v = parseAmount(inp.value); hint.textContent = inp.value && !isNaN(v) ? VND(v) : (inp.value ? 'Not a valid amount' : def); });
+  const delBtn = isNew => !isNew ? `<button type="button" class="btn danger" data-del>Delete</button>` : '';
+
+  function txSheet(t, type) {
+    if (!D.accounts.length) { toast('Add an account first'); return; }
+    if (t && t.type === 'adjust') return adjustSheet(t);
+    const isNew = !t;
+    const d = t ? { ...t } : {
+      type: type || 'expense', amount: NaN, date: iso(new Date()), categoryId: null,
+      accountId: D.accounts.some(a => a.id === S.lastAcc) ? S.lastAcc : D.accounts[0].id, toAccountId: '', note: ''
+    };
+    // Income is not entered by hand (update balances instead); only old income entries can still be edited.
+    const types = [['expense', 'Cost'], ['transfer', 'Transfer']].concat(d.type === 'income' ? [['income', 'Income']] : []);
+    openSheet(isNew ? 'New entry' : 'Edit entry', '', draw);
+    function draw(body) {
+      const kind = d.type === 'income' ? 'income' : 'expense';
+      const cats = D.categories.filter(c => c.kind === kind && (!c.hidden || c.id === d.categoryId));
+      const def = 'Tip: type 80k, 1.5tr or 50k+30k';
+      body.innerHTML = `<form class="form" novalidate>
+        <div class="seg">${types.map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${d.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+        <div class="amount-box ${d.type}"><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount" value="${fmtIn(d.amount)}"><span class="cur">vnđ</span></div>
+        <p class="hint center" style="margin-top:0">${isNaN(d.amount) ? def : VND(d.amount)}</p>
+        ${d.type !== 'transfer' ? `<div class="cat-grid" role="radiogroup" aria-label="Category">${cats.map(c => `<label class="chip"><input type="radio" name="categoryId" value="${c.id}" ${d.categoryId === c.id ? 'checked' : ''}><span>${st(c.icon)}${esc(c.name)}</span></label>`).join('')}</div>` : '<div style="height:14px"></div>'}
+        <div class="fields">
+          <label class="field"><span>${d.type === 'income' ? 'Into account' : 'From account'}</span><select name="accountId">${accOptions(d.accountId)}</select></label>
+          ${d.type === 'transfer' ? `<label class="field"><span>To account</span><select name="toAccountId"><option value="">Choose…</option>${accOptions(d.toAccountId)}</select></label>` : ''}
+          <label class="field"><span>Date</span><input type="date" name="date" value="${d.date}"></label>
+          <label class="field"><span>Note</span><input name="note" value="${esc(d.note)}" placeholder="Optional" maxlength="160"></label>
+        </div>
+        <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add' : 'Save'}</button></div>
+      </form>`;
+      const f = body.querySelector('form');
+      const amt = f.elements.amount;
+      amountHint(amt, amt.parentElement.nextElementSibling, def);
+      const read = () => {
+        const fd = new FormData(f);
+        d.amount = parseAmount(fd.get('amount'));
+        d.categoryId = fd.get('categoryId') || d.categoryId;
+        d.accountId = fd.get('accountId') || d.accountId;
+        d.toAccountId = fd.get('toAccountId') ?? d.toAccountId;
+        d.date = fd.get('date') || d.date;
+        d.note = (fd.get('note') || '').trim();
+      };
+      f.querySelectorAll('input[name=type]').forEach(r => r.addEventListener('change', () => { read(); d.type = r.value; draw(body); }));
+      f.addEventListener('submit', ev => {
+        ev.preventDefault(); read();
+        if (!(d.amount > 0)) return toast('Enter an amount');
+        if (d.type !== 'transfer') {
+          const c = cat(d.categoryId);
+          if (!c || c.kind !== (d.type === 'income' ? 'income' : 'expense')) return toast('Pick a category');
+          d.toAccountId = '';
+        } else {
+          if (!d.toAccountId || d.toAccountId === d.accountId) return toast('Pick a different “to” account');
+          d.categoryId = null;
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) return toast('Pick a date');
+        if (isNew) { d.id = uid(); d.created = Date.now(); D.transactions.push(d); }
+        else Object.assign(D.transactions.find(x => x.id === d.id), d);
+        S.lastAcc = d.accountId;
+        save(); closeSheet(); toast(isNew ? 'Added' : 'Saved');
+      });
+      const del = f.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm('Delete this entry?')) return;
+        D.transactions = D.transactions.filter(x => x.id !== d.id);
+        save(); closeSheet(); toast('Deleted');
+      });
+      if (isNew && d.type !== 'transfer' && isNaN(d.amount)) setTimeout(() => amt.focus(), 60);
+    }
+  }
+
+  function addAdjust(accountId, diff, note) {
+    if (!diff) return false;
+    D.transactions.push({ id: uid(), type: 'adjust', amount: diff, date: iso(new Date()), accountId, toAccountId: '', categoryId: null, note: note || '', created: Date.now() });
+    return true;
+  }
+  function adjustSheet(t) {
+    openSheet('Balance update', `<div class="fields">
+      <div class="row" style="border:0"><span class="emo">${st(ICON.adjust)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(acc(t.accountId).name)}</span><span class="row-sub" style="display:block">${dayLabel(t.date)}${t.note ? ' · ' + esc(t.note) : ''}</span></span><span class="amt">${t.amount >= 0 ? '+' : ''}${VND(t.amount)}</span></div>
+      <p class="hint">Recorded when the balance was edited. Deleting it puts the account back to its earlier balance.</p></div>
+      <div class="actions"><button type="button" class="btn danger" data-del>Delete</button><button type="button" class="btn" data-action="close-sheet">Close</button></div>`, body => {
+      body.querySelector('[data-del]').addEventListener('click', () => {
+        if (!confirm('Delete this balance update?')) return;
+        D.transactions = D.transactions.filter(x => x.id !== t.id);
+        save(); closeSheet(); toast('Deleted');
+      });
+    });
+  }
+  function balancesSheet() {
+    if (!D.accounts.length) { toast('Add an account first'); return; }
+    openSheet('Edit balances', `<form class="form" novalidate>
+      <p class="hint" style="margin:0 2px 14px">Type what each account really has right now, for example after payday or after checking your bank app. The difference is saved as a balance update in your history.</p>
+      ${D.accounts.map(a => `<div class="bal-row"><span class="emo">${st(ICON.account)}</span><label class="field"><span>${esc(a.name)} · now ${VND(accBalance(a))}</span><input name="${a.id}" inputmode="decimal" autocomplete="off" value="${fmtIn(accBalance(a))}"></label></div>`).join('')}
+      <label class="field"><span>Note (optional)</span><input name="__note" placeholder="e.g. Salary, bank interest" maxlength="160"></label>
+      <div class="actions"><button class="btn primary" type="submit">Save balances</button></div>
+    </form>`, body => {
+      const form = body.querySelector('form');
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const note = form.elements.__note.value.trim();
+        const changes = [];
+        for (const a of D.accounts) {
+          const raw = form.elements[a.id].value.trim();
+          const v = raw ? parseAmount(raw) : 0;
+          if (isNaN(v)) return toast(`${a.name}: not a valid amount`);
+          changes.push([a.id, v - accBalance(a)]);
+        }
+        let n = 0;
+        for (const [id, diff] of changes) if (addAdjust(id, diff, note)) n++;
+        save(); closeSheet(); toast(n ? `Updated ${n} account${n > 1 ? 's' : ''}` : 'No changes');
+      });
+    });
+  }
+
+  function moveSheet(f, sign) {
+    const bal = fundBalance(f);
+    const def = sign > 0 ? `Usable now: ${VND(totals().usable)}` : `In this fund: ${VND(bal)}`;
+    openSheet(`${sign > 0 ? 'Put into' : 'Take out of'} ${f.name}`, `<form class="form" novalidate>
+      <div class="amount-box"><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount"><span class="cur">vnđ</span></div>
+      <p class="hint center" style="margin-top:0">${def}</p>
+      <div class="fields" style="margin-top:14px">
+        <label class="field"><span>Date</span><input type="date" name="date" value="${iso(new Date())}"></label>
+        <label class="field"><span>Note</span><input name="note" placeholder="Optional" maxlength="160"></label>
+      </div>
+      <div class="actions"><button class="btn primary" type="submit">${sign > 0 ? 'Put in' : 'Take out'}</button></div></form>`, body => {
+      const form = body.querySelector('form'), amt = form.elements.amount;
+      amountHint(amt, amt.parentElement.nextElementSibling, def);
+      setTimeout(() => amt.focus(), 60);
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const a = parseAmount(amt.value);
+        if (!(a > 0)) return toast('Enter an amount');
+        if (sign < 0 && a > bal) return toast(`Only ${VND(bal)} in this fund`);
+        if (sign > 0 && a > totals().usable && !confirm(`That's more than your usable money (${VND(totals().usable)}). Continue?`)) return;
+        D.fundMoves.push({ id: uid(), fundId: f.id, amount: sign * a, date: form.elements.date.value || iso(new Date()), note: form.elements.note.value.trim(), created: Date.now() });
+        save(); closeSheet(); toast(sign > 0 ? 'Saved into fund' : 'Taken out');
+      });
+    });
+  }
+
+  function fundSheet(f) {
+    const isNew = !f;
+    const d = f ? { ...f } : { name: '', icon: 's31', target: 0, note: '' };
+    const moves = isNew ? [] : D.fundMoves.filter(m => m.fundId === f.id).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
+    openSheet(isNew ? 'New savings fund' : 'Edit fund', `<form class="form" novalidate>
+      <div class="fields">
+        <label class="field"><span>Name</span><input name="name" value="${esc(d.name)}" placeholder="e.g. Travel fund, Ước mơ" maxlength="60"></label>
+        <label class="field"><span>Target (optional)</span><input name="target" inputmode="decimal" value="${fmtIn(d.target || NaN)}" placeholder="e.g. 50tr"></label>
+        <p class="hint" style="margin:-4px 2px 0">${d.target ? VND(d.target) : 'You can type 50tr, 5m, 800k…'}</p>
+        <label class="field"><span>Note</span><input name="note" value="${esc(d.note)}" placeholder="What is it for?" maxlength="160"></label>
+        <div class="field"><span>Icon</span>${picker('icon', d.icon)}</div>
+        <label class="check-line"><input type="checkbox" name="main" ${D.settings.mainFundId === d.id && !isNew ? 'checked' : ''}> Show as main goal on Home</label>
+      </div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Create' : 'Save'}</button></div>
+      ${!isNew ? `<div class="section-title" style="margin-top:22px"><h2>History</h2><span class="muted small">Balance ${VND(fundBalance(f))}</span></div>
+      <div class="list">${moves.map(m => `<div class="row"><span class="emo">${st(m.amount > 0 ? ICON.fundIn : ICON.fundOut)}</span><span class="row-main"><span class="row-title" style="display:block">${m.amount > 0 ? '+' : '−'}${VND(Math.abs(m.amount))}</span><span class="row-sub" style="display:block">${dayLabel(m.date)}${m.note ? ' · ' + esc(m.note) : ''}</span></span><button type="button" class="icon-btn" data-action="del-move" data-id="${m.id}" aria-label="Remove">✕</button></div>`).join('') || '<p class="empty-txt">No money moved yet.</p>'}</div>` : ''}
+    </form>`, body => {
+      const form = body.querySelector('form');
+      amountHint(form.elements.target, form.elements.target.parentElement.nextElementSibling, 'You can type 50tr, 5m, 800k…');
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const name = form.elements.name.value.trim();
+        if (!name) return toast('Give the fund a name');
+        const tg = form.elements.target.value.trim() ? parseAmount(form.elements.target.value) : 0;
+        if (isNaN(tg) || tg < 0) return toast('Target is not a valid amount');
+        const icon = (form.querySelector('input[name=icon]:checked') || {}).value || d.icon;
+        const v = { name, icon, target: tg, note: form.elements.note.value.trim() };
+        let id;
+        if (isNew) { id = uid(); D.funds.push({ id, created: Date.now(), ...v }); }
+        else { id = f.id; Object.assign(fund(id), v); }
+        if (form.elements.main.checked) D.settings.mainFundId = id;
+        else if (D.settings.mainFundId === id) D.settings.mainFundId = null;
+        save(); closeSheet(); toast(isNew ? 'Fund created' : 'Saved');
+      });
+      const del = form.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm(`Delete “${f.name}” and its history? The money stays in your accounts and becomes usable again.`)) return;
+        D.funds = D.funds.filter(x => x.id !== f.id);
+        D.fundMoves = D.fundMoves.filter(m => m.fundId !== f.id);
+        D.dreams.forEach(x => { if (x.fundId === f.id) x.fundId = null; });
+        if (D.settings.mainFundId === f.id) D.settings.mainFundId = null;
+        save(); closeSheet(); toast('Fund deleted');
+      });
+    });
+  }
+
+  function accSheet(a) {
+    const isNew = !a;
+    const used = !isNew && D.transactions.some(t => t.accountId === a.id || t.toAccountId === a.id);
+    openSheet(isNew ? 'New account' : 'Edit account', `<form class="form" novalidate>
+      <div class="fields">
+        <label class="field"><span>Name</span><input name="name" value="${esc(a ? a.name : '')}" placeholder="e.g. TCB, Momo, Cash" maxlength="40"></label>
+        <label class="field"><span>Current balance</span><input name="bal" inputmode="decimal" value="${a ? fmtIn(accBalance(a)) : ''}" placeholder="0"></label>
+        <p class="hint" style="margin:-4px 2px 0">${a ? 'Change it to match your real balance. The difference is saved as a balance update.' : 'What is in this account today. Use - for debt.'}</p>
+      </div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add account' : 'Save'}</button></div>
+    </form>`, body => {
+      const form = body.querySelector('form');
+      if (isNew) setTimeout(() => form.elements.name.focus(), 60);
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const name = form.elements.name.value.trim();
+        if (!name) return toast('Give the account a name');
+        const bal = form.elements.bal.value.trim() ? parseAmount(form.elements.bal.value) : 0;
+        if (isNaN(bal)) return toast('Balance is not a valid amount');
+        if (isNew) D.accounts.push({ id: uid(), name, initial: bal, created: Date.now() });
+        else {
+          D.accounts.find(x => x.id === a.id).name = name;
+          addAdjust(a.id, bal - accBalance(a), '');
+        }
+        save(); closeSheet(); toast('Saved');
+      });
+      const del = form.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (used) return toast('This account has entries, so it can’t be deleted');
+        if (!confirm(`Delete account “${a.name}”?`)) return;
+        D.accounts = D.accounts.filter(x => x.id !== a.id);
+        save(); closeSheet(); toast('Account deleted');
+      });
+    });
+  }
+
+  function dreamSheet(item, kind) {
+    const isNew = !item;
+    const d = item ? { ...item } : { kind: kind || 'dream', tag: '', title: '', plan: '', cost: 0, when: '', fundId: null, done: false };
+    openSheet(isNew ? (d.kind === 'dream' ? 'New dream' : 'New wish') : 'Edit', `<form class="form" novalidate>
+      <div class="seg">${[['dream', 'Dream'], ['wish', 'Wishlist']].map(([v, l]) => `<label><input type="radio" name="kind" value="${v}" ${d.kind === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+      <div class="fields">
+        <label class="field"><span>Title</span><input name="title" value="${esc(d.title)}" placeholder="e.g. Được đi Hà Giang" maxlength="120"></label>
+        <label class="field"><span>Label</span><input name="tag" value="${esc(d.tag)}" placeholder="e.g. Ước mơ tuổi 26, Cực Bắc, Travel" maxlength="40"></label>
+        <label class="field"><span>Plan & notes</span><textarea name="plan" placeholder="When, with whom, what you need…">${esc(d.plan)}</textarea></label>
+        <label class="field"><span>Estimated cost</span><input name="cost" inputmode="decimal" value="${fmtIn(d.cost || NaN)}" placeholder="e.g. 5tr"></label>
+        <p class="hint" style="margin:-4px 2px 0">${d.cost ? VND(d.cost) : 'You can type 5tr, 800k…'}</p>
+        <label class="field"><span>When</span><input name="when" value="${esc(d.when)}" placeholder="e.g. 12/2027" maxlength="30"></label>
+        <label class="field"><span>Save for it with fund</span><select name="fundId"><option value="">No fund</option>${D.funds.map(f => `<option value="${f.id}" ${f.id === d.fundId ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+        <label class="check-line"><input type="checkbox" name="done" ${d.done ? 'checked' : ''}> Done ✨</label>
+      </div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add' : 'Save'}</button></div>
+    </form>`, body => {
+      const form = body.querySelector('form');
+      amountHint(form.elements.cost, form.elements.cost.parentElement.nextElementSibling, 'You can type 5tr, 800k…');
+      if (isNew) setTimeout(() => form.elements.title.focus(), 60);
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const e = form.elements;
+        const title = e.title.value.trim();
+        if (!title) return toast('Add a title');
+        const cost = e.cost.value.trim() ? parseAmount(e.cost.value) : 0;
+        if (isNaN(cost) || cost < 0) return toast('Cost is not a valid amount');
+        const v = { kind: form.querySelector('input[name=kind]:checked').value, title, tag: e.tag.value.trim(), plan: e.plan.value.trim(), cost, when: e.when.value.trim(), fundId: e.fundId.value || null, done: e.done.checked };
+        if (v.done && !d.done) v.doneDate = iso(new Date());
+        if (isNew) D.dreams.push({ id: uid(), created: Date.now(), ...v });
+        else Object.assign(D.dreams.find(x => x.id === d.id), v);
+        S.dreamMode = v.kind === 'dream' ? 'dreams' : 'wish';
+        save(); closeSheet(); toast('Saved');
+      });
+      const del = form.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm(`Delete “${d.title}”?`)) return;
+        D.dreams = D.dreams.filter(x => x.id !== d.id);
+        save(); closeSheet(); toast('Deleted');
+      });
+    });
+  }
+
+  function journalSheet(j) {
+    const isNew = !j;
+    const d = j ? { ...j } : { date: iso(new Date()), title: '', text: '' };
+    openSheet(isNew ? 'New entry' : 'Edit entry', `<form class="form" novalidate>
+      <div class="fields">
+        <label class="field"><span>Date</span><input type="date" name="date" value="${d.date}"></label>
+        <label class="field"><span>Title (optional)</span><input name="title" value="${esc(d.title)}" maxlength="100"></label>
+        <label class="field"><span>Note</span><textarea name="text" rows="8" style="min-height:180px" placeholder="Wishes, plans, thoughts…">${esc(d.text)}</textarea></label>
+      </div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">Save</button></div>
+    </form>`, body => {
+      const form = body.querySelector('form');
+      if (isNew) setTimeout(() => form.elements.text.focus(), 60);
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const e = form.elements;
+        const text = e.text.value.trim();
+        if (!text && !e.title.value.trim()) return toast('Write something first');
+        const v = { date: e.date.value || iso(new Date()), title: e.title.value.trim(), text };
+        if (isNew) D.journal.push({ id: uid(), created: Date.now(), ...v });
+        else Object.assign(D.journal.find(x => x.id === d.id), v);
+        save(); closeSheet(); toast('Saved');
+      });
+      const del = form.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm('Delete this journal entry?')) return;
+        D.journal = D.journal.filter(x => x.id !== d.id);
+        save(); closeSheet(); toast('Deleted');
+      });
+    });
+  }
+
+  function catIconSheet(c) {
+    openSheet(`Icon for ${c.name}`, `<form class="form">${picker('icon', c.icon)}</form>`, body => {
+      body.querySelectorAll('input[name=icon]').forEach(r => r.addEventListener('change', () => { c.icon = r.value; save(); settingsSheet(); }));
+    });
+  }
+
+  function settingsSheet() {
+    const lb = D.meta.lastBackup ? dfmt(new Date(D.meta.lastBackup), { day: 'numeric', month: 'short', year: 'numeric' }) : 'never';
+    const catRow = c => `<div class="cat-edit"><button type="button" class="icon-pick" data-action="cat-icon" data-id="${c.id}" aria-label="Change icon for ${esc(c.name)}">${st(c.icon)}</button><input type="text" data-cat="${c.id}" data-field="name" value="${esc(c.name)}" maxlength="40" aria-label="Name"><label><input type="checkbox" data-cat="${c.id}" data-field="hidden" ${c.hidden ? 'checked' : ''}>Hide</label></div>`;
+    openSheet('Settings', `
+      <div class="set-group"><h3>You</h3><div class="fields">
+        <label class="field"><span>Your name</span><input data-setting="name" value="${esc(D.settings.name)}" placeholder="For the greeting" maxlength="30"></label>
+      </div></div>
+      <div class="set-group"><h3>Cost categories</h3><p class="fine" style="margin:0 2px 10px">Tap a Shiba to change its icon.</p>${D.categories.filter(c => c.kind === 'expense').map(catRow).join('')}
+        <button class="btn sm" data-action="add-cat">＋ Add category</button></div>
+      <div class="set-group"><h3>Backup</h3><div class="btn-list">
+        <button class="btn" data-action="export">${st(ICON.exportI)}Export backup (.json)</button>
+        <button class="btn" data-action="import">${st(ICON.importI)}Import backup (.json)</button>
+        <button class="btn" data-action="csv">${st(ICON.csv)}Export entries for Excel (.csv)</button>
+      </div><p class="fine">Last backup: ${lb}. Your data is stored only on this device, so export a backup now and then and keep it in Files, iCloud or Drive.</p></div>
+      <div class="set-group"><h3>Danger zone</h3><button class="btn danger" style="width:100%" data-action="reset">Erase all data</button></div>`);
+  }
+
+  /* ---------- backup ---------- */
+  async function download(name, text, mime) {
+    const blob = new Blob([text], { type: mime });
+    try {
+      const file = new File([blob], name, { type: mime });
+      if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: name });
+        return true;
+      }
+    } catch (e) { if (e && e.name === 'AbortError') return false; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    return true;
+  }
+  async function exportJSON() {
+    const ok = await download(`vi-backup-${iso(new Date())}.json`, JSON.stringify(D, null, 1), 'application/json');
+    if (ok) { D.meta.lastBackup = Date.now(); save(); render(); toast('Backup exported'); }
+  }
+  function exportCSV() {
+    const q = v => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const label = { expense: 'cost', transfer: 'transfer', adjust: 'balance update', income: 'income' };
+    const rows = [['Date', 'Type', 'Amount (vnđ)', 'Category', 'Account', 'To account / Fund', 'Note']];
+    for (const t of sortTx(D.transactions).reverse()) rows.push([t.date, label[t.type] || t.type, t.amount, cat(t.categoryId)?.name || '', acc(t.accountId).name, t.type === 'transfer' ? acc(t.toAccountId).name : '', t.note]);
+    for (const m of D.fundMoves.slice().sort((a, b) => a.date.localeCompare(b.date))) rows.push([m.date, m.amount > 0 ? 'fund in' : 'fund out', Math.abs(m.amount), '', '', fund(m.fundId)?.name || '', m.note]);
+    download(`vi-entries-${iso(new Date())}.csv`, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv');
+  }
+  const fileInput = document.getElementById('import-file');
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      const o = JSON.parse(await file.text());
+      if (!o || !Array.isArray(o.accounts) || !Array.isArray(o.transactions)) throw new Error('bad');
+      const hasData = D.transactions.length || D.funds.length || D.dreams.length || D.journal.length;
+      if (hasData && !confirm('Replace all data on this device with this backup?')) return;
+      D = migrate(o); save(); closeSheet(); toast('Backup imported');
+    } catch (e) { toast('That file is not a valid backup'); }
+  });
+
+  /* ---------- events ---------- */
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-action]');
+    if (!el || el.disabled) return;
+    const a = el.dataset.action, id = el.dataset.id;
+    switch (a) {
+      case 'tab': if (sheetRoot.innerHTML) closeSheet(); S.tab = el.dataset.tab; render(); scrollTo(0, 0); break;
+      case 'add': txSheet(null); break;
+      case 'edit-tx': txSheet(D.transactions.find(t => t.id === id)); break;
+      case 'transfer':
+        if (D.accounts.length < 2) { toast('Add a second account first'); break; }
+        txSheet(null, 'transfer'); break;
+      case 'edit-balances': balancesSheet(); break;
+      case 'bar': {
+        const card = el.closest('.card');
+        card.querySelectorAll('.col.sel').forEach(c => c.classList.remove('sel'));
+        el.classList.add('sel');
+        card.querySelector('.chart-cap').textContent = el.dataset.cap;
+        break;
+      }
+      case 'mode': S.actMode = el.dataset.mode; render(); break;
+      case 'prev': S[S.actMode === 'week' ? 'weekOff' : 'monthOff']--; render(); break;
+      case 'next': { const k = S.actMode === 'week' ? 'weekOff' : 'monthOff'; S[k] = Math.min(0, S[k] + 1); render(); break; }
+      case 'today': S[S.actMode === 'week' ? 'weekOff' : 'monthOff'] = 0; render(); break;
+      case 'goto-month': S.actMode = 'month'; S.monthOff = +el.dataset.off; render(); scrollTo(0, 0); break;
+      case 'mood': {
+        const k = el.dataset.key, v = +el.dataset.val;
+        D.months[k] = D.months[k] || {};
+        D.months[k].mood = D.months[k].mood === v ? 0 : v;
+        save(); render(); break;
+      }
+      case 'settings': settingsSheet(); break;
+      case 'new-fund': fundSheet(null); break;
+      case 'edit-fund': fundSheet(fund(id)); break;
+      case 'fund-in': moveSheet(fund(id), 1); break;
+      case 'fund-out': moveSheet(fund(id), -1); break;
+      case 'del-move': {
+        const m = D.fundMoves.find(x => x.id === id);
+        if (!m || !confirm(`Remove this ${m.amount > 0 ? 'deposit' : 'withdrawal'} of ${VND(Math.abs(m.amount))}?`)) break;
+        D.fundMoves = D.fundMoves.filter(x => x.id !== id); save(); fundSheet(fund(m.fundId)); break;
+      }
+      case 'new-acc': accSheet(null); break;
+      case 'edit-acc': accSheet(D.accounts.find(x => x.id === id)); break;
+      case 'dmode': S.dreamMode = el.dataset.mode; render(); break;
+      case 'new-dream': dreamSheet(null, el.dataset.kind); break;
+      case 'edit-dream': dreamSheet(D.dreams.find(x => x.id === id)); break;
+      case 'toggle-done': {
+        const d = D.dreams.find(x => x.id === id);
+        if (d) { d.done = !d.done; d.doneDate = d.done ? iso(new Date()) : null; save(); render(); if (d.done) toast('Done! ✨'); }
+        break;
+      }
+      case 'new-journal': journalSheet(null); break;
+      case 'edit-journal': journalSheet(D.journal.find(x => x.id === id)); break;
+      case 'cat-icon': { const c = cat(id); if (c) catIconSheet(c); break; }
+      case 'add-cat': D.categories.push({ id: uid(), name: 'New category', icon: 's00', kind: 'expense' }); save(); settingsSheet(); break;
+      case 'export': exportJSON(); break;
+      case 'import': fileInput.click(); break;
+      case 'csv': exportCSV(); break;
+      case 'reset':
+        if (!confirm('Erase ALL data on this device? This cannot be undone.')) break;
+        if (!confirm('Really erase everything? Export a backup first if you might need it.')) break;
+        D = fresh(); save(); closeSheet(); toast('All data erased'); break;
+      case 'close-sheet': closeSheet(); break;
+    }
+  });
+
+  function onField(e) {
+    const t = e.target;
+    if (t.dataset.bind) {
+      const [store, key, field] = t.dataset.bind.split('|');
+      D[store][key] = D[store][key] || {};
+      D[store][key][field] = t.value;
+      saveSoon();
+    } else if (t.dataset.cat) {
+      const c = cat(t.dataset.cat);
+      if (!c) return;
+      c[t.dataset.field] = t.type === 'checkbox' ? t.checked : t.value;
+      saveSoon();
+    } else if (t.dataset.setting && e.type === 'change') {
+      D.settings[t.dataset.setting] = t.value.trim();
+      save();
+    }
+  }
+  document.addEventListener('input', onField);
+  document.addEventListener('change', onField);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheetRoot.innerHTML) closeSheet(); });
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+  /* ---------- start ---------- */
+  render();
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  let tt;
+  function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg; el.classList.add('show');
+    clearTimeout(tt); tt = setTimeout(() => el.classList.remove('show'), 1900);
+  }
+})();

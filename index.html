@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f4f6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Shiba Wallet">
+<title>Shiba Wallet</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main id="view" aria-live="polite"></main>
+
+<nav class="tabbar" aria-label="Main">
+  <button class="tab" data-action="tab" data-tab="home">
+    <img src="icons/shiba/s02.png" alt="">
+    <span>Home</span>
+  </button>
+  <button class="tab" data-action="tab" data-tab="activity">
+    <img src="icons/shiba/s11.png" alt="">
+    <span>Activity</span>
+  </button>
+  <button class="fab" data-action="add" aria-label="Add entry">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <button class="tab" data-action="tab" data-tab="money">
+    <img src="icons/shiba/s03.png" alt="">
+    <span>Money</span>
+  </button>
+  <button class="tab" data-action="tab" data-tab="dreams">
+    <img src="icons/shiba/s31.png" alt="">
+    <span>Dreams</span>
+  </button>
+</nav>
+
+<div id="sheet-root"></div>
+<div id="toast" role="status"></div>
+<input type="file" id="import-file" accept="application/json,.json" hidden>
+<script src="app.js"></script>
+</body>
+</html>
