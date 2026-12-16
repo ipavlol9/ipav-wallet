@@ -282,3 +282,12 @@ textarea { resize: vertical; min-height: 96px; line-height: 1.45; }
 
 /* no outline blob on an empty selected bar */
 .col.sel .fill[style*="height:0%"] { outline: none; }
+
+/* keep hidden radio inputs from widening the page (caused sideways scrolling) */
+.seg input, .chip input, .pick input { width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; left: 0; top: 0; }
+/* only vertical scrolling */
+html, body { overflow-x: hidden; }
+#sheet-root .sheet { overflow-x: hidden; touch-action: pan-y; }
+.amount-box input { flex: 1; min-width: 0; width: auto; }
+.fields, .field, .cat-grid { min-width: 0; }
+input, select, textarea { max-width: 100%; }

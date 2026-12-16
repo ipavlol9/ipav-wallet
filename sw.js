@@ -1,7 +1,7 @@
 // Offline support: serve the app from cache, refresh the cache in the background.
 // Bump VERSION whenever you change any app file so phones pick up the update.
-const VERSION = 'vi-v7';
-const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest',
+const VERSION = 'vi-v8';
+const ASSETS = ['./', './index.html', './styles.css?v=8', './app.js?v=8', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
   ...['00','01','02','03','10','11','12','13','20','21','22','23','30','31','32','33'].map(k => `./icons/shiba/s${k}.png`)];
 
@@ -17,7 +17,7 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(caches.open(VERSION).then(async cache => {
-    const cached = await cache.match(req, { ignoreSearch: true });
+    const cached = await cache.match(req);
     const network = fetch(req).then(res => {
       if (res && res.ok) cache.put(req, res.clone());
       return res;
