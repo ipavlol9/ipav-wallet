@@ -17,27 +17,39 @@
   // Full amounts, e.g. 866,000 vnđ
   function VND(n) { n = Math.round(n || 0); return (n < 0 ? '−' : '') + Math.abs(n).toLocaleString('en-US') + ' vnđ'; }
   const fmtIn = n => (n || n === 0) && !isNaN(n) ? Math.round(n).toLocaleString('en-US') : '';
-  // Accepts "80000", "80,000", "80k", "1.5tr", "1tr2", "2m", "50k+30k", "-200k"
+  // Amounts and simple math, like Excel: "80000", "80,000", "80k", "1.5tr", "1tr2", "50k+30k", "-200k",
+  // "7710449-1500000+1150000", "800k*6", "3tr×5+5tr", "(1tr-200k)/2", "=8360449-273000"
+  const hasMath = str => /[+\-−*×x/÷:()]/.test(String(str || '').trim().replace(/^[=\-−]/, ''));
+  const prettyExpr = str => String(str || '').trim().replace(/^=/, '').replace(/\s+/g, '')
+    .replace(/\*|x/gi, ' × ').replace(/\/|:/g, ' ÷ ').replace(/\+/g, ' + ').replace(/(?!^)[-−]/g, ' − ')
+    .replace(/\( /g, '(').replace(/ \)/g, ')').replace(/\s+/g, ' ').trim()
+    .replace(/\d+(?:[.,]\d+)*/g, n => /^\d{4,}$/.test(n) ? (+n).toLocaleString('en-US') : n);
   function parseAmount(str) {
     if (typeof str === 'number') return str;
-    let s = String(str || '').toLowerCase().replace(/[\s₫]/g, '').replace(/vnđ|vnd|đ/g, '');
-    let neg = false;
-    if (s.startsWith('-') || s.startsWith('−')) { neg = true; s = s.slice(1); }
-    const parts = s.split('+').filter(Boolean);
-    if (!parts.length) return NaN;
-    let total = 0;
-    for (const p of parts) {
-      const m = p.match(/^(\d+(?:[.,]\d+)?)(k|tr|m|b|ty|tỷ)(\d*)$/);
-      if (m) {
-        const mult = { k: 1e3, tr: 1e6, m: 1e6, b: 1e9, ty: 1e9, 'tỷ': 1e9 }[m[2]];
-        let v = parseFloat(m[1].replace(',', '.'));
-        if (m[3]) v += parseFloat('0.' + m[3]);
-        total += v * mult;
-      } else if (/^[\d.,]+$/.test(p)) {
-        total += parseInt(p.replace(/[.,]/g, ''), 10);
-      } else return NaN;
-    }
-    return Math.round(neg ? -total : total);
+    let s = String(str || '').toLowerCase().replace(/[\s₫]/g, '').replace(/vnđ|vnd|đ/g, '')
+      .replace(/[×x]/g, '*').replace(/[÷:]/g, '/').replace(/−/g, '-');
+    if (s.startsWith('=')) s = s.slice(1);
+    if (!s) return NaN;
+    let i = 0;
+    const MULT = { k: 1e3, tr: 1e6, m: 1e6, b: 1e9, ty: 1e9, 'tỷ': 1e9 };
+    const num = () => {
+      const m = s.slice(i).match(/^(\d+(?:[.,]\d+)*)(tỷ|tr|ty|k|m|b)?(\d*)/);
+      if (!m) throw 0;
+      i += m[0].length;
+      const [, n, suf, tail] = m;
+      if (suf) { let v = parseFloat(n.replace(',', '.')); if (tail) v += parseFloat('0.' + tail); return v * MULT[suf]; }
+      // 80.000 / 1,250,000 = thousands; 1.5 = decimal
+      return /^\d{1,3}([.,]\d{3})+$/.test(n) ? +n.replace(/[.,]/g, '') : parseFloat(n.replace(',', '.'));
+    };
+    const factor = () => {
+      if (s[i] === '-') { i++; return -factor(); }
+      if (s[i] === '+') { i++; return factor(); }
+      if (s[i] === '(') { i++; const v = expr(); if (s[i] !== ')') throw 0; i++; return v; }
+      return num();
+    };
+    const term = () => { let v = factor(); while (s[i] === '*' || s[i] === '/') { const op = s[i++]; const r = factor(); v = op === '*' ? v * r : v / r; } return v; };
+    const expr = () => { let v = term(); while (s[i] === '+' || s[i] === '-') { const op = s[i++]; const r = term(); v = op === '+' ? v + r : v - r; } return v; };
+    try { const v = expr(); return i === s.length && isFinite(v) ? Math.round(v) : NaN; } catch (e) { return NaN; }
   }
 
   /* ---------- Shiba stickers ---------- */
@@ -333,8 +345,9 @@
     </section>
     <div class="section-title"><h2>Accounts</h2><div class="btns"><button class="btn sm" data-action="transfer">⇄ Transfer</button><button class="btn sm" data-action="new-acc">＋ Add</button></div></div>
     <button class="btn primary" style="width:100%;margin-bottom:12px" data-action="edit-balances">${st(ICON.adjust)}Edit balances</button>
-    <section class="card"><div class="list">${D.accounts.map(a => { const b = accBalance(a); return `
-      <button class="row" data-action="edit-acc" data-id="${a.id}"><span class="emo">${st(ICON.account)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(a.name)}</span></span><span class="amt ${b < 0 ? 'neg' : ''}">${VND(b)}</span></button>`; }).join('') || '<p class="empty-txt">No accounts yet.</p>'}</div></section>
+    <section class="card"><div class="list" data-sortable="accounts">${D.accounts.map(a => { const b = accBalance(a), f = liveFormula(a); return `
+      <div class="row sort-item" data-sort-id="${a.id}"><button class="row-btn" data-action="edit-acc" data-id="${a.id}"><span class="emo">${st(ICON.account)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(a.name)}</span>${f ? `<span class="row-sub" style="display:block">= ${esc(f)}</span>` : ''}</span><span class="amt ${b < 0 ? 'neg' : ''}">${VND(b)}</span></button><span class="drag" data-drag role="button" tabindex="0" aria-label="Hold and drag to move ${esc(a.name)}. Arrow keys also move it.">≡</span></div>`; }).join('') || '<p class="empty-txt">No accounts yet.</p>'}</div></section>
+    ${D.accounts.length > 1 ? '<p class="fine" style="margin-top:-6px">Hold ≡ and drag to change the order.</p>' : ''}
     <div class="section-title"><h2>Savings funds</h2><button class="btn sm primary" data-action="new-fund">＋ New fund</button></div>
     ${funds.map(f => { const b = fundBalance(f), p = f.target ? Math.min(100, b / f.target * 100) : 0; return `
       <section class="card">
@@ -408,6 +421,23 @@
   }
   const accOptions = (sel, none) => (none ? `<option value="" ${!sel ? 'selected' : ''}>No account (doesn't change balances)</option>` : '') + D.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} · ${VND(accBalance(a))}</option>`).join('');
   const amountHint = (inp, hint, def) => inp.addEventListener('input', () => { const v = parseAmount(inp.value); hint.textContent = inp.value && !isNaN(v) ? VND(v) : (inp.value ? 'Not a valid amount' : def); });
+  const KEYS = ['+', '−', '×', '÷', '(', ')', '000'];
+  const keybar = () => `<div class="keybar" role="group" aria-label="Math keys">${KEYS.map(k => `<button type="button" data-key="${k}" tabindex="-1" aria-label="${{ '+': 'plus', '−': 'minus', '×': 'times', '÷': 'divide', '(': 'open bracket', ')': 'close bracket', '000': 'three zeros' }[k]}">${k}</button>`).join('')}</div>`;
+  // live "= result" under an amount field that may hold a formula
+  const calcHint = (inp, hint, def, onlyMath) => {
+    const upd = () => { const v = parseAmount(inp.value); hint.textContent = !inp.value.trim() ? def : isNaN(v) ? 'Not a valid amount' : hasMath(inp.value) ? '= ' + VND(v) : onlyMath ? '' : VND(v); };
+    inp.addEventListener('input', upd); upd();
+  };
+  // set an account to a typed balance (number or formula); keeps the formula so it can be shown later
+  function setBalance(a, raw, note) {
+    const v = raw.trim() ? parseAmount(raw) : 0;
+    if (isNaN(v)) return null;
+    const changed = addAdjust(a.id, v - accBalance(a), [note, hasMath(raw) ? '= ' + prettyExpr(raw) : ''].filter(Boolean).join(' · '));
+    if (hasMath(raw)) a.formula = { expr: prettyExpr(raw), value: v }; else if (changed || (a.formula && a.formula.value !== v)) delete a.formula;
+    return changed;
+  }
+  // a saved formula is shown only while the balance still equals its result
+  const liveFormula = a => a.formula && a.formula.value === accBalance(a) ? a.formula.expr : '';
   const delBtn = isNew => !isNew ? `<button type="button" class="btn danger" data-del>Delete</button>` : '';
 
   function txSheet(t, type) {
@@ -427,7 +457,7 @@
       const def = d.type === 'transfer' ? 'Tip: type 80k, 1.5tr or 50k+30k' : 'Tip: type 80k, 1.5tr or 50k+30k. Use - for a refund';
       body.innerHTML = `<form class="form" novalidate>
         <div class="seg">${types.map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${d.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
-        <div class="amount-box ${d.type}"><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount" value="${fmtIn(d.amount)}"><span class="cur">vnđ</span></div>
+        <div class="amount-box ${d.type}"><input name="amount" data-calc inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount" value="${fmtIn(d.amount)}"><span class="cur">vnđ</span></div>
         <p class="hint center" style="margin-top:0">${isNaN(d.amount) ? def : VND(d.amount)}</p>
         ${d.type !== 'transfer' ? `<div class="cat-grid" role="radiogroup" aria-label="Category">${cats.map(c => `<label class="chip"><input type="radio" name="categoryId" value="${c.id}" ${d.categoryId === c.id ? 'checked' : ''}><span>${st(c.icon)}${esc(c.name)}</span></label>`).join('')}</div>` : '<div style="height:14px"></div>'}
         <div class="fields">
@@ -440,7 +470,7 @@
       </form>`;
       const f = body.querySelector('form');
       const amt = f.elements.amount;
-      amountHint(amt, amt.parentElement.nextElementSibling, def);
+      calcHint(amt, amt.parentElement.nextElementSibling, def);
       const read = () => {
         const fd = new FormData(f);
         d.amount = parseAmount(fd.get('amount'));
@@ -499,25 +529,25 @@
   function balancesSheet() {
     if (!D.accounts.length) { toast('Add an account first'); return; }
     openSheet('Edit balances', `<form class="form" novalidate>
-      <p class="hint" style="margin:0 2px 14px">Type what each account really has right now, for example after payday or after checking your bank app. The difference is saved as a balance update in your history.</p>
-      ${D.accounts.map(a => `<div class="bal-row"><span class="emo">${st(ICON.account)}</span><label class="field"><span>${esc(a.name)} · now ${VND(accBalance(a))}</span><input name="${a.id}" inputmode="decimal" autocomplete="off" value="${fmtIn(accBalance(a))}"></label></div>`).join('')}
+      <p class="hint" style="margin:0 2px 14px">Type what each account has now. You can type a formula like Excel, e.g. <b>7710449 − 1500000 + 1150000</b> or <b>800k × 6</b>. The difference is saved as a balance update.</p>
+      ${D.accounts.map(a => { const f = liveFormula(a); return `<div class="bal-row"><span class="emo">${st(ICON.account)}</span><div class="field"><span>${esc(a.name)} · now ${VND(accBalance(a))}</span><input name="${a.id}" data-calc inputmode="decimal" autocomplete="off" value="${esc(f || fmtIn(accBalance(a)))}" aria-label="${esc(a.name)} balance"><p class="hint calc-hint" style="margin:4px 2px 0"></p></div></div>`; }).join('')}
       <label class="field"><span>Note (optional)</span><input name="__note" placeholder="e.g. Salary, bank interest" maxlength="160"></label>
       <div class="actions"><button class="btn primary" type="submit">Save balances</button></div>
     </form>`, body => {
       const form = body.querySelector('form');
+      body.querySelectorAll('[data-calc]').forEach(inp => calcHint(inp, inp.nextElementSibling, '', true));
       form.addEventListener('submit', ev => {
         ev.preventDefault();
         const note = form.elements.__note.value.trim();
-        const changes = [];
-        for (const a of D.accounts) {
-          const raw = form.elements[a.id].value.trim();
-          const v = raw ? parseAmount(raw) : 0;
-          if (isNaN(v)) return toast(`${a.name}: not a valid amount`);
-          changes.push([a.id, v - accBalance(a)]);
-        }
+        for (const a of D.accounts) if (isNaN(form.elements[a.id].value.trim() ? parseAmount(form.elements[a.id].value) : 0)) return toast(`${a.name}: not a valid amount`);
         let n = 0;
-        for (const [id, diff] of changes) if (addAdjust(id, diff, note)) n++;
-        save(); closeSheet(); toast(n ? `Updated ${n} account${n > 1 ? 's' : ''}` : 'No changes');
+        for (const a of D.accounts) {
+          const raw = form.elements[a.id].value;
+          if (!hasMath(raw) && liveFormula(a) && parseAmount(raw) === accBalance(a)) continue;
+          if (hasMath(raw) && liveFormula(a) === prettyExpr(raw)) continue;
+          if (setBalance(a, raw, note)) n++;
+        }
+        save(); closeSheet(); toast(n ? `Updated ${n} account${n > 1 ? 's' : ''}` : 'Saved');
       });
     });
   }
@@ -600,12 +630,13 @@
     openSheet(isNew ? 'New account' : 'Edit account', `<form class="form" novalidate>
       <div class="fields">
         <label class="field"><span>Name</span><input name="name" value="${esc(a ? a.name : '')}" placeholder="e.g. TCB, Momo, Cash" maxlength="40"></label>
-        <label class="field"><span>Current balance</span><input name="bal" inputmode="decimal" value="${a ? fmtIn(accBalance(a)) : ''}" placeholder="0"></label>
-        <p class="hint" style="margin:-4px 2px 0">${a ? 'Change it to match your real balance. The difference is saved as a balance update.' : 'What is in this account today. Use - for debt.'}</p>
+        <div class="field"><span>Current balance</span><input name="bal" data-calc inputmode="decimal" value="${a ? esc(liveFormula(a) || fmtIn(accBalance(a))) : ''}" placeholder="0" aria-label="Current balance"><p class="hint calc-hint" style="margin:4px 2px 0"></p></div>
+        <p class="hint" style="margin:-4px 2px 0">${a ? 'Change it to match your real balance. Formulas like 7710449 − 1500000 work. The difference is saved as a balance update.' : 'What is in this account today. Use - for debt. Formulas work too.'}</p>
       </div>
       <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add account' : 'Save'}</button></div>
     </form>`, body => {
       const form = body.querySelector('form');
+      calcHint(form.elements.bal, form.elements.bal.nextElementSibling, '', true);
       if (isNew) setTimeout(() => form.elements.name.focus(), 60);
       form.addEventListener('submit', ev => {
         ev.preventDefault();
@@ -613,10 +644,13 @@
         if (!name) return toast('Give the account a name');
         const bal = form.elements.bal.value.trim() ? parseAmount(form.elements.bal.value) : 0;
         if (isNaN(bal)) return toast('Balance is not a valid amount');
-        if (isNew) D.accounts.push({ id: uid(), name, initial: bal, created: Date.now() });
+        const raw = form.elements.bal.value;
+        if (isNew) D.accounts.push({ id: uid(), name, initial: bal, created: Date.now(), ...(hasMath(raw) ? { formula: { expr: prettyExpr(raw), value: bal } } : {}) });
         else {
-          D.accounts.find(x => x.id === a.id).name = name;
-          addAdjust(a.id, bal - accBalance(a), '');
+          const acct = D.accounts.find(x => x.id === a.id);
+          acct.name = name;
+          const same = hasMath(raw) ? liveFormula(acct) === prettyExpr(raw) : bal === accBalance(acct);
+          if (!same) setBalance(acct, raw, '');
         }
         save(); closeSheet(); toast('Saved');
       });
@@ -853,6 +887,80 @@
         D = fresh(); save(); closeSheet(); toast('All data erased'); break;
       case 'close-sheet': closeSheet(); break;
     }
+  });
+
+  /* math keys: keep the keyboard open and type into the focused amount field */
+  let calcTarget = null;
+  document.addEventListener('focusin', e => {
+    if (!e.target.matches || !e.target.matches('[data-calc]')) return;
+    calcTarget = e.target;
+    let bar = document.querySelector('.sheet .keybar');
+    if (!bar) { const t = document.createElement('div'); t.innerHTML = keybar(); bar = t.firstChild; }
+    (e.target.closest('.bal-row') || e.target.closest('.amount-box') || e.target.closest('.field')).insertAdjacentElement('beforebegin', bar);
+  });
+  function keyPress(e) {
+    const k = e.target.closest && e.target.closest('[data-key]');
+    if (!k) return;
+    e.preventDefault();
+    const inp = calcTarget;
+    if (!inp || !document.body.contains(inp)) return;
+    const ins = k.dataset.key;
+    const a = inp.selectionStart ?? inp.value.length, b = inp.selectionEnd ?? inp.value.length;
+    inp.setRangeText(ins, a, b, 'end');
+    inp.focus();
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  document.addEventListener('touchstart', keyPress, { passive: false });
+  document.addEventListener('mousedown', keyPress);
+
+  /* hold ≡ and drag to reorder */
+  let drag = null;
+  document.addEventListener('pointerdown', e => {
+    const h = e.target.closest && e.target.closest('[data-drag]');
+    if (!h) return;
+    e.preventDefault();
+    const list = h.closest('[data-sortable]');
+    const items = [...list.querySelectorAll('[data-sort-id]')];
+    const el = h.closest('[data-sort-id]');
+    const from = items.indexOf(el);
+    drag = { kind: list.dataset.sortable, items, el, from, to: from, y0: e.clientY, rects: items.map(i => i.getBoundingClientRect()) };
+    el.classList.add('dragging');
+    list.classList.add('sorting');
+    try { h.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  document.addEventListener('pointermove', e => {
+    if (!drag) return;
+    e.preventDefault();
+    const { rects, from, items, el } = drag;
+    const min = rects[0].top - rects[from].top, max = rects[rects.length - 1].top - rects[from].top;
+    const dy = Math.max(min, Math.min(max, e.clientY - drag.y0));
+    el.style.transform = `translateY(${dy}px)`;
+    const mid = rects[from].top + rects[from].height / 2 + dy;
+    let to = from;
+    rects.forEach((r, i) => { const c = r.top + r.height / 2; if (i < from && mid < c) to = Math.min(to, i); if (i > from && mid > c) to = Math.max(to, i); });
+    drag.to = to;
+    const step = rects[from].height;
+    items.forEach((it, i) => { if (it === el) return; const sh = from < to && i > from && i <= to ? -step : from > to && i >= to && i < from ? step : 0; it.style.transform = sh ? `translateY(${sh}px)` : ''; });
+  }, { passive: false });
+  function endDrag() {
+    if (!drag) return;
+    const { kind, from, to } = drag;
+    drag = null;
+    if (from !== to) { const arr = D[kind]; const [m] = arr.splice(from, 1); arr.splice(to, 0, m); save(); }
+    render();
+  }
+  document.addEventListener('pointerup', endDrag);
+  document.addEventListener('pointercancel', endDrag);
+  // keyboard: arrow keys on the ≡ handle move the account
+  document.addEventListener('keydown', e => {
+    const h = e.target.closest && e.target.closest('[data-drag]');
+    if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const list = h.closest('[data-sortable]'), id = h.closest('[data-sort-id]').dataset.sortId;
+    const arr = D[list.dataset.sortable], i = arr.findIndex(x => x.id === id), j = i + (e.key === 'ArrowUp' ? -1 : 1);
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]]; save(); render();
+    document.querySelector(`[data-sort-id="${id}"] [data-drag]`)?.focus();
   });
 
   function onField(e) {

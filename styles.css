@@ -291,3 +291,19 @@ html, body { overflow-x: hidden; }
 .amount-box input { flex: 1; min-width: 0; width: auto; }
 .fields, .field, .cat-grid { min-width: 0; }
 input, select, textarea { max-width: 100%; }
+
+/* math keys above the amount being typed */
+.keybar { display: flex; gap: 6px; margin: 6px 0 8px; }
+.keybar button { flex: 1; min-height: 40px; border-radius: 10px; background: var(--soft); color: var(--accent); font-size: 19px; font-weight: 700; }
+.keybar button:active { background: var(--accent); color: var(--accent-ink); }
+.calc-hint:empty { display: none; }
+
+/* reorderable account rows */
+.sort-item { padding: 0; gap: 4px; transition: transform .15s; background: var(--card); }
+.sort-item .row-btn { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 10px 0; text-align: left; }
+.drag { flex: none; width: 40px; height: 48px; display: grid; place-items: center; font-size: 22px; color: var(--muted); touch-action: none; cursor: grab; border-radius: 10px; user-select: none; -webkit-user-select: none; }
+.drag:active { cursor: grabbing; background: var(--soft); }
+.sort-item.dragging { position: relative; z-index: 5; transition: none; box-shadow: 0 8px 24px rgba(0, 30, 64, .18); border-radius: 12px; }
+.sorting { -webkit-user-select: none; user-select: none; }
+
+.sort-item .row-title, .sort-item .row-sub { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
