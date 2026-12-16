@@ -97,6 +97,7 @@
   const cat = id => D.categories.find(c => c.id === id);
   const acc = id => D.accounts.find(a => a.id === id) || { name: '(deleted)' };
   const fund = id => D.funds.find(f => f.id === id);
+  const accName = id => id ? acc(id).name : 'No account';
 
   function accBalance(a) {
     let b = +a.initial || 0;
@@ -155,11 +156,11 @@
       const c = cat(t.categoryId);
       icon = c ? c.icon : 's00';
       title = c ? c.name : (t.type === 'income' ? 'Income' : 'Cost');
-      sub = acc(t.accountId).name;
-      amt = (t.type === 'income' ? '+' : '−') + VND(t.amount);
+      sub = t.accountId ? accName(t.accountId) : '';
+      amt = (t.type === 'income' || t.amount < 0 ? '+' : '−') + VND(Math.abs(t.amount));
     }
-    if (t.note) sub += ' · ' + t.note;
-    return `<button class="row" data-action="edit-tx" data-id="${t.id}"><span class="emo">${st(icon)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(title)}</span><span class="row-sub" style="display:block">${esc(sub)}</span></span><span class="amt ${t.type}">${amt}</span></button>`;
+    if (t.note) sub = sub ? sub + ' · ' + t.note : t.note;
+    return `<button class="row" data-action="edit-tx" data-id="${t.id}"><span class="emo">${st(icon)}</span><span class="row-main"><span class="row-title" style="display:block">${esc(title)}</span><span class="row-sub" style="display:block">${esc(sub)}</span></span><span class="amt ${t.type === 'expense' && t.amount < 0 ? 'income' : t.type}">${amt}</span></button>`;
   }
   function groupList(arr) {
     const g = {};
@@ -405,7 +406,7 @@
     setTimeout(() => { if (!sheetRoot.classList.contains('open')) sheetRoot.innerHTML = ''; }, 280);
     render();
   }
-  const accOptions = sel => D.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} · ${VND(accBalance(a))}</option>`).join('');
+  const accOptions = (sel, none) => (none ? `<option value="" ${!sel ? 'selected' : ''}>No account (doesn't change balances)</option>` : '') + D.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} · ${VND(accBalance(a))}</option>`).join('');
   const amountHint = (inp, hint, def) => inp.addEventListener('input', () => { const v = parseAmount(inp.value); hint.textContent = inp.value && !isNaN(v) ? VND(v) : (inp.value ? 'Not a valid amount' : def); });
   const delBtn = isNew => !isNew ? `<button type="button" class="btn danger" data-del>Delete</button>` : '';
 
@@ -423,14 +424,14 @@
     function draw(body) {
       const kind = d.type === 'income' ? 'income' : 'expense';
       const cats = D.categories.filter(c => c.kind === kind && (!c.hidden || c.id === d.categoryId));
-      const def = 'Tip: type 80k, 1.5tr or 50k+30k';
+      const def = d.type === 'transfer' ? 'Tip: type 80k, 1.5tr or 50k+30k' : 'Tip: type 80k, 1.5tr or 50k+30k. Use - for a refund';
       body.innerHTML = `<form class="form" novalidate>
         <div class="seg">${types.map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${d.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
         <div class="amount-box ${d.type}"><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount" value="${fmtIn(d.amount)}"><span class="cur">vnđ</span></div>
         <p class="hint center" style="margin-top:0">${isNaN(d.amount) ? def : VND(d.amount)}</p>
         ${d.type !== 'transfer' ? `<div class="cat-grid" role="radiogroup" aria-label="Category">${cats.map(c => `<label class="chip"><input type="radio" name="categoryId" value="${c.id}" ${d.categoryId === c.id ? 'checked' : ''}><span>${st(c.icon)}${esc(c.name)}</span></label>`).join('')}</div>` : '<div style="height:14px"></div>'}
         <div class="fields">
-          <label class="field"><span>${d.type === 'income' ? 'Into account' : 'From account'}</span><select name="accountId">${accOptions(d.accountId)}</select></label>
+          <label class="field"><span>${d.type === 'income' ? 'Into account' : 'From account'}</span><select name="accountId">${accOptions(d.accountId, d.type !== 'transfer')}</select></label>
           ${d.type === 'transfer' ? `<label class="field"><span>To account</span><select name="toAccountId"><option value="">Choose…</option>${accOptions(d.toAccountId)}</select></label>` : ''}
           <label class="field"><span>Date</span><input type="date" name="date" value="${d.date}"></label>
           <label class="field"><span>Note</span><input name="note" value="${esc(d.note)}" placeholder="Optional" maxlength="160"></label>
@@ -444,7 +445,7 @@
         const fd = new FormData(f);
         d.amount = parseAmount(fd.get('amount'));
         d.categoryId = fd.get('categoryId') || d.categoryId;
-        d.accountId = fd.get('accountId') || d.accountId;
+        d.accountId = fd.get('accountId') ?? d.accountId;
         d.toAccountId = fd.get('toAccountId') ?? d.toAccountId;
         d.date = fd.get('date') || d.date;
         d.note = (fd.get('note') || '').trim();
@@ -452,12 +453,13 @@
       f.querySelectorAll('input[name=type]').forEach(r => r.addEventListener('change', () => { read(); d.type = r.value; draw(body); }));
       f.addEventListener('submit', ev => {
         ev.preventDefault(); read();
-        if (!(d.amount > 0)) return toast('Enter an amount');
+        if (isNaN(d.amount) || !d.amount || (d.type !== 'expense' && d.amount < 0)) return toast('Enter an amount');
         if (d.type !== 'transfer') {
           const c = cat(d.categoryId);
           if (!c || c.kind !== (d.type === 'income' ? 'income' : 'expense')) return toast('Pick a category');
           d.toAccountId = '';
         } else {
+          if (!d.accountId) return toast('Pick the “from” account');
           if (!d.toAccountId || d.toAccountId === d.accountId) return toast('Pick a different “to” account');
           d.categoryId = null;
         }
@@ -720,7 +722,7 @@
         <button class="btn sm" data-action="add-cat">＋ Add category</button></div>
       <div class="set-group"><h3>Backup</h3><div class="btn-list">
         <button class="btn" data-action="export">${st(ICON.exportI)}Export backup (.json)</button>
-        <button class="btn" data-action="import">${st(ICON.importI)}Import backup (.json)</button>
+        <button class="btn" data-action="import">${st(ICON.importI)}Import backup or past data (.json)</button>
         <button class="btn" data-action="csv">${st(ICON.csv)}Export entries for Excel (.csv)</button>
       </div><p class="fine">Last backup: ${lb}. Your data is stored only on this device, so export a backup now and then and keep it in Files, iCloud or Drive.</p></div>
       <div class="set-group"><h3>Danger zone</h3><button class="btn danger" style="width:100%" data-action="reset">Erase all data</button></div>`);
@@ -750,9 +752,27 @@
     const q = v => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const label = { expense: 'cost', transfer: 'transfer', adjust: 'balance update', income: 'income' };
     const rows = [['Date', 'Type', 'Amount (vnđ)', 'Category', 'Account', 'To account / Fund', 'Note']];
-    for (const t of sortTx(D.transactions).reverse()) rows.push([t.date, label[t.type] || t.type, t.amount, cat(t.categoryId)?.name || '', acc(t.accountId).name, t.type === 'transfer' ? acc(t.toAccountId).name : '', t.note]);
+    for (const t of sortTx(D.transactions).reverse()) rows.push([t.date, label[t.type] || t.type, t.amount, cat(t.categoryId)?.name || '', accName(t.accountId), t.type === 'transfer' ? acc(t.toAccountId).name : '', t.note]);
     for (const m of D.fundMoves.slice().sort((a, b) => a.date.localeCompare(b.date))) rows.push([m.date, m.amount > 0 ? 'fund in' : 'fund out', Math.abs(m.amount), '', '', fund(m.fundId)?.name || '', m.note]);
     download(`vi-entries-${iso(new Date())}.csv`, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv');
+  }
+  // Adds past entries without touching anything already on the phone. Safe to import twice.
+  function mergeHistory(o) {
+    const have = new Set(D.transactions.map(t => t.id));
+    const add = o.transactions.filter(t => t && t.id && !have.has(t.id) && /^\d{4}-\d{2}-\d{2}$/.test(t.date) && typeof t.amount === 'number');
+    if (!add.length) return toast('These past entries are already in the app');
+    if (!confirm(`Add ${add.length} past entries (${VND(sum(add))} in total)? Your current data stays as it is, and account balances don't change.`)) return;
+    for (const c of o.categories || []) if (c && c.id && !cat(c.id)) D.categories.push({ ...c });
+    for (const t of add) D.transactions.push({ type: 'expense', toAccountId: '', note: '', ...t, accountId: t.accountId || '' });
+    for (const [k, r] of Object.entries(o.months || {})) {
+      const cur = D.months[k] = D.months[k] || {};
+      if (r.highlights) {
+        const parts = (cur.highlights || '').split(' · ').filter(Boolean);
+        for (const h of r.highlights.split(' · ')) if (!parts.includes(h)) parts.push(h);
+        cur.highlights = parts.join(' · ');
+      }
+    }
+    save(); closeSheet(); toast(`Added ${add.length} past entries`);
   }
   const fileInput = document.getElementById('import-file');
   fileInput.addEventListener('change', async () => {
@@ -761,6 +781,7 @@
     if (!file) return;
     try {
       const o = JSON.parse(await file.text());
+      if (o && o.kind === 'shiba-wallet-history' && Array.isArray(o.transactions)) return mergeHistory(o);
       if (!o || !Array.isArray(o.accounts) || !Array.isArray(o.transactions)) throw new Error('bad');
       const hasData = D.transactions.length || D.funds.length || D.dreams.length || D.journal.length;
       if (hasData && !confirm('Replace all data on this device with this backup?')) return;
