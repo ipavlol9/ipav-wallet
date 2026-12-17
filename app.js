@@ -74,7 +74,7 @@
       settings: { name: '', mainFundId: null },
       accounts: [{ id: 'cash', name: 'Cash', initial: 0, created: Date.now() }],
       categories: DEF_CATS.map(c => ({ ...c })),
-      transactions: [], funds: [], fundMoves: [],
+      transactions: [], funds: [], fundMoves: [], trips: [],
       months: {}, weeks: {}, dreams: [], journal: [],
       meta: { lastBackup: null, created: Date.now() }
     };
@@ -83,7 +83,7 @@
     const d = Object.assign(fresh(), o || {});
     d.settings = Object.assign(fresh().settings, (o && o.settings) || {});
     d.meta = Object.assign(fresh().meta, (o && o.meta) || {});
-    for (const k of ['accounts', 'categories', 'transactions', 'funds', 'fundMoves', 'dreams', 'journal']) if (!Array.isArray(d[k])) d[k] = fresh()[k];
+    for (const k of ['accounts', 'categories', 'transactions', 'funds', 'fundMoves', 'dreams', 'journal', 'trips']) if (!Array.isArray(d[k])) d[k] = fresh()[k];
     for (const k of ['months', 'weeks']) if (!d[k] || typeof d[k] !== 'object' || Array.isArray(d[k])) d[k] = {};
     for (const c of d.categories) if (!STICKERS.includes(c.icon)) c.icon = CAT_ICON[c.id] || 's00';
     for (const f of d.funds) if (!STICKERS.includes(f.icon)) f.icon = FUND_ICON[f.id] || 's31';
@@ -104,7 +104,7 @@
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; save(); }, 400); };
   const flush = () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; save(); } };
 
-  const S = { tab: 'home', actMode: 'week', weekOff: 0, monthOff: 0, dreamMode: 'dreams', lastAcc: null };
+  const S = { page: null, tab: 'home', actMode: 'week', weekOff: 0, monthOff: 0, dreamMode: 'dreams', lastAcc: null };
 
   const cat = id => D.categories.find(c => c.id === id);
   const acc = id => D.accounts.find(a => a.id === id) || { name: '(deleted)' };
@@ -228,6 +228,7 @@
       <p class="hint" style="margin-top:0">About ${VND(spent / daysSoFar)} a day so far · Last week ${VND(lastWeek)}</p>
       ${chart(trend, 0)}
     </section>
+    ${travelCard()}
     ${main ? goalCard(main) : `<button class="card empty" data-action="new-fund">${st(ICON.goal)}Create your first savings goal</button>`}
     <section class="card">
       <div class="card-head"><h2>Recent</h2>${recent.length ? `<button class="link" data-action="tab" data-tab="activity">See all</button>` : ''}</div>
@@ -398,7 +399,9 @@
 
   const view = document.getElementById('view');
   function render() {
-    view.innerHTML = ({ home: vHome, activity: vActivity, money: vMoney, dreams: vDreams })[S.tab]();
+    const trip = S.page && S.page !== 'trips' ? D.trips.find(t => t.id === S.page) : null;
+    if (S.page && S.page !== 'trips' && !trip) S.page = 'trips';
+    view.innerHTML = S.page === 'trips' ? vTrips() : trip ? vTrip(trip) : ({ home: vHome, activity: vActivity, money: vMoney, dreams: vDreams })[S.tab]();
     document.querySelectorAll('.tabbar [data-tab]').forEach(b => {
       b.classList.toggle('on', b.dataset.tab === S.tab);
       if (b.dataset.tab === S.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -425,7 +428,7 @@
   const keybar = () => `<div class="keybar" role="group" aria-label="Math keys">${KEYS.map(k => `<button type="button" data-key="${k}" tabindex="-1" aria-label="${{ '+': 'plus', '−': 'minus', '×': 'times', '÷': 'divide', '(': 'open bracket', ')': 'close bracket', '000': 'three zeros' }[k]}">${k}</button>`).join('')}</div>`;
   // live "= result" under an amount field that may hold a formula
   const calcHint = (inp, hint, def, onlyMath) => {
-    const upd = () => { const v = parseAmount(inp.value); hint.textContent = !inp.value.trim() ? def : isNaN(v) ? 'Not a valid amount' : hasMath(inp.value) ? '= ' + VND(v) : onlyMath ? '' : VND(v); };
+    const upd = () => { const v = parseAmount(inp.value); hint.textContent = !inp.value.trim() ? def : isNaN(v) ? 'Not a valid amount' : hasMath(inp.value) ? '= ' + VND(v) : onlyMath || fmtIn(v) === inp.value.trim() ? '' : VND(v); };
     inp.addEventListener('input', upd); upd();
   };
   // set an account to a typed balance (number or formula); keeps the formula so it can be shown later
@@ -454,11 +457,11 @@
     function draw(body) {
       const kind = d.type === 'income' ? 'income' : 'expense';
       const cats = D.categories.filter(c => c.kind === kind && (!c.hidden || c.id === d.categoryId));
-      const def = d.type === 'transfer' ? 'Tip: type 80k, 1.5tr or 50k+30k' : 'Tip: type 80k, 1.5tr or 50k+30k. Use - for a refund';
+      const def = '';
       body.innerHTML = `<form class="form" novalidate>
         <div class="seg">${types.map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${d.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
         <div class="amount-box ${d.type}"><input name="amount" data-calc inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount" value="${fmtIn(d.amount)}"><span class="cur">vnđ</span></div>
-        <p class="hint center" style="margin-top:0">${isNaN(d.amount) ? def : VND(d.amount)}</p>
+        <p class="hint center calc-hint" style="margin-top:0"></p>
         ${d.type !== 'transfer' ? `<div class="cat-grid" role="radiogroup" aria-label="Category">${cats.map(c => `<label class="chip"><input type="radio" name="categoryId" value="${c.id}" ${d.categoryId === c.id ? 'checked' : ''}><span>${st(c.icon)}${esc(c.name)}</span></label>`).join('')}</div>` : '<div style="height:14px"></div>'}
         <div class="fields">
           <label class="field"><span>${d.type === 'income' ? 'Into account' : 'From account'}</span><select name="accountId">${accOptions(d.accountId, d.type !== 'transfer')}</select></label>
@@ -586,7 +589,7 @@
       <div class="fields">
         <label class="field"><span>Name</span><input name="name" value="${esc(d.name)}" placeholder="e.g. Travel fund, Ước mơ" maxlength="60"></label>
         <label class="field"><span>Target (optional)</span><input name="target" inputmode="decimal" value="${fmtIn(d.target || NaN)}" placeholder="e.g. 50tr"></label>
-        <p class="hint" style="margin:-4px 2px 0">${d.target ? VND(d.target) : 'You can type 50tr, 5m, 800k…'}</p>
+        <p class="hint calc-hint" style="margin:-4px 2px 0"></p>
         <label class="field"><span>Note</span><input name="note" value="${esc(d.note)}" placeholder="What is it for?" maxlength="160"></label>
         <div class="field"><span>Icon</span>${picker('icon', d.icon)}</div>
         <label class="check-line"><input type="checkbox" name="main" ${D.settings.mainFundId === d.id && !isNew ? 'checked' : ''}> Show as main goal on Home</label>
@@ -596,7 +599,7 @@
       <div class="list">${moves.map(m => `<div class="row"><span class="emo">${st(m.amount > 0 ? ICON.fundIn : ICON.fundOut)}</span><span class="row-main"><span class="row-title" style="display:block">${m.amount > 0 ? '+' : '−'}${VND(Math.abs(m.amount))}</span><span class="row-sub" style="display:block">${dayLabel(m.date)}${m.note ? ' · ' + esc(m.note) : ''}</span></span><button type="button" class="icon-btn" data-action="del-move" data-id="${m.id}" aria-label="Remove">✕</button></div>`).join('') || '<p class="empty-txt">No money moved yet.</p>'}</div>` : ''}
     </form>`, body => {
       const form = body.querySelector('form');
-      amountHint(form.elements.target, form.elements.target.parentElement.nextElementSibling, 'You can type 50tr, 5m, 800k…');
+      calcHint(form.elements.target, form.elements.target.parentElement.nextElementSibling, '');
       form.addEventListener('submit', ev => {
         ev.preventDefault();
         const name = form.elements.name.value.trim();
@@ -674,7 +677,7 @@
         <label class="field"><span>Label</span><input name="tag" value="${esc(d.tag)}" placeholder="e.g. Ước mơ tuổi 26, Cực Bắc, Travel" maxlength="40"></label>
         <label class="field"><span>Plan & notes</span><textarea name="plan" placeholder="When, with whom, what you need…">${esc(d.plan)}</textarea></label>
         <label class="field"><span>Estimated cost</span><input name="cost" inputmode="decimal" value="${fmtIn(d.cost || NaN)}" placeholder="e.g. 5tr"></label>
-        <p class="hint" style="margin:-4px 2px 0">${d.cost ? VND(d.cost) : 'You can type 5tr, 800k…'}</p>
+        <p class="hint calc-hint" style="margin:-4px 2px 0"></p>
         <label class="field"><span>When</span><input name="when" value="${esc(d.when)}" placeholder="e.g. 12/2027" maxlength="30"></label>
         <label class="field"><span>Save for it with fund</span><select name="fundId"><option value="">No fund</option>${D.funds.map(f => `<option value="${f.id}" ${f.id === d.fundId ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
         <label class="check-line"><input type="checkbox" name="done" ${d.done ? 'checked' : ''}> Done ✨</label>
@@ -682,7 +685,7 @@
       <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add' : 'Save'}</button></div>
     </form>`, body => {
       const form = body.querySelector('form');
-      amountHint(form.elements.cost, form.elements.cost.parentElement.nextElementSibling, 'You can type 5tr, 800k…');
+      calcHint(form.elements.cost, form.elements.cost.parentElement.nextElementSibling, '');
       if (isNew) setTimeout(() => form.elements.title.focus(), 60);
       form.addEventListener('submit', ev => {
         ev.preventDefault();
@@ -702,6 +705,153 @@
       if (del) del.addEventListener('click', () => {
         if (!confirm(`Delete “${d.title}”?`)) return;
         D.dreams = D.dreams.filter(x => x.id !== d.id);
+        save(); closeSheet(); toast('Deleted');
+      });
+    });
+  }
+
+  /* ---------- trips: "Are you travelling?" ---------- */
+  const SERVICES = [['food', 'Food & drinks', 's02'], ['transport', 'Transport', 's22'], ['stay', 'Stay', 's23'], ['tickets', 'Tickets & fun', 's11'], ['shopping', 'Shopping', 's03'], ['other', 'Other', 's10']];
+  const service = id => SERVICES.find(x => x[0] === id) || SERVICES[SERVICES.length - 1];
+  const buddyName = t => t.buddy || 'Buddy';
+  const payerLabel = (t, p) => p === 'buddy' ? buddyName(t) : p === 'both' ? 'Both (½ each)' : 'Me';
+  function tripTotals(t) {
+    let me = 0, buddy = 0;
+    for (const e of t.entries) {
+      if (e.payer === 'buddy') buddy += e.amount;
+      else if (e.payer === 'both') { me += e.amount / 2; buddy += e.amount / 2; }
+      else me += e.amount;
+    }
+    return { me, buddy, total: me + buddy };
+  }
+  const dayDate = (t, n) => t.start ? dfmt(addDays(parseISO(t.start), n - 1), { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+  const tripDates = t => t.start ? `${dfmt(parseISO(t.start), { day: 'numeric', month: 'short' })} – ${dfmt(addDays(parseISO(t.start), t.days - 1), { day: 'numeric', month: 'short', year: 'numeric' })} · ${t.days} day${t.days > 1 ? 's' : ''}` : `${t.days} day${t.days > 1 ? 's' : ''}`;
+  function settleLine(t, x) {
+    const diff = Math.round(x.me - x.total / 2);
+    if (!x.total) return '';
+    if (Math.abs(diff) < 1) return 'You are even. Nobody owes anything.';
+    return diff > 0 ? `If you split equally, ${esc(buddyName(t))} owes you <b>${VND(diff)}</b>.` : `If you split equally, you owe ${esc(buddyName(t))} <b>${VND(-diff)}</b>.`;
+  }
+  function travelCard() {
+    const n = D.trips.length;
+    const latest = D.trips.slice().sort((a, b) => (b.created || 0) - (a.created || 0))[0];
+    return `<button class="card travel-card" data-action="open-trips">${st('s22', 'st travel-st')}<span class="row-main"><span class="row-title" style="display:block;font-size:17px">Are you travelling?</span><span class="row-sub" style="display:block;white-space:normal">${n ? `${n} trip${n > 1 ? 's' : ''} · latest: ${esc(latest.name)}` : 'Note trip costs and who paid, you or your buddy'}</span></span><span class="chev" aria-hidden="true">›</span></button>`;
+  }
+  const backBar = (label) => `<button class="back" data-action="trips-back">‹ ${esc(label)}</button>`;
+  function vTrips() {
+    const trips = D.trips.slice().sort((a, b) => (b.start || '').localeCompare(a.start || '') || (b.created || 0) - (a.created || 0));
+    return `${backBar('Home')}
+    <header class="top"><div><p class="eyebrow">Are you travelling?</p><h1>Trips</h1></div><button class="btn sm primary" data-action="new-trip">＋ New trip</button></header>
+    ${trips.map(t => { const x = tripTotals(t); return `
+      <button class="card trip-card" data-action="open-trip" data-id="${t.id}">
+        <span class="emo">${st('s22')}</span>
+        <span class="row-main"><span class="row-title" style="display:block;white-space:normal">${esc(t.name)}</span><span class="row-sub" style="display:block">${tripDates(t)}</span>
+        <span class="row-sub" style="display:block">You ${VND(x.me)} · ${esc(buddyName(t))} ${VND(x.buddy)}</span></span>
+        <span class="amt">${VND(x.total)}</span>
+      </button>`; }).join('') || `<button class="card empty" data-action="new-trip">${st('s22')}Add your first destination</button>`}`;
+  }
+  function vTrip(t) {
+    const x = tripTotals(t);
+    const bySvc = {};
+    for (const e of t.entries) bySvc[e.service] = (bySvc[e.service] || 0) + e.amount;
+    const days = [];
+    for (let n = 1; n <= t.days; n++) {
+      const es = t.entries.filter(e => e.day === n).sort((a, b) => (a.created || 0) - (b.created || 0));
+      const dx = tripTotals({ entries: es });
+      days.push(`<section class="card day-card">
+        <div class="card-head"><h2>Day ${n}${t.start ? ` <span class="muted small">${dayDate(t, n)}</span>` : ''}</h2><span class="muted small">${es.length ? VND(dx.total) : ''}</span></div>
+        ${es.length ? `<div class="list">${es.map(e => { const sv = service(e.service); return `
+          <button class="row trip-row" data-action="edit-trip-cost" data-id="${e.id}">
+            <span class="emo">${st(sv[2])}</span>
+            <span class="row-main"><span class="row-title" style="display:block;white-space:normal">${esc(e.desc || sv[1])}</span><span class="row-sub" style="display:block">${esc(sv[1])}</span></span>
+            <span class="trip-amt"><span class="amt">${VND(e.amount)}</span><span class="payer ${e.payer || 'me'}">${esc(payerLabel(t, e.payer))}</span></span>
+          </button>`; }).join('')}</div>` : '<p class="empty-txt">No costs yet.</p>'}
+        <button class="btn sm add-cost" data-action="new-trip-cost" data-day="${n}">＋ Add cost</button>
+      </section>`);
+    }
+    return `${backBar('Trips')}
+    <header class="top"><div><p class="eyebrow">${tripDates(t)}</p><h1 style="overflow-wrap:anywhere">${esc(t.name)}</h1></div><button class="icon-btn" data-action="edit-trip" data-id="${t.id}" aria-label="Edit trip">✎</button></header>
+    <section class="card">
+      <div class="stats">
+        <div class="stat"><p class="label">You paid</p><p class="v">${VND(x.me)}</p></div>
+        <div class="stat"><p class="label">${esc(buddyName(t))} paid</p><p class="v">${VND(x.buddy)}</p></div>
+        <div class="stat"><p class="label"><b>Total (both)</b></p><p class="v pos">${VND(x.total)}</p></div>
+      </div>
+      ${x.total ? `<p class="hint">${settleLine(t, x)}</p>` : ''}
+      ${Object.keys(bySvc).length ? `<div style="margin-top:12px">${Object.entries(bySvc).sort((a, b) => b[1] - a[1]).map(([k, v]) => { const sv = service(k), p = v / x.total * 100; return `<div class="cat-row"><span class="emo">${st(sv[2])}</span><div class="cat-main"><div class="cat-top"><span>${esc(sv[1])}</span><span class="muted">${VND(v)} · ${Math.round(p)}%</span></div><div class="meter"><i style="width:${p}%"></i></div></div></div>`; }).join('')}</div>` : ''}
+    </section>
+    ${days.join('')}
+    <button class="btn" style="width:100%;margin-bottom:14px" data-action="add-trip-day" data-id="${t.id}">＋ Add day ${t.days + 1}</button>`;
+  }
+  function tripSheet(t) {
+    const isNew = !t;
+    const d = t ? { ...t } : { name: '', start: '', days: 3, buddy: '' };
+    const maxUsed = t ? Math.max(0, ...t.entries.map(e => e.day)) : 0;
+    openSheet(isNew ? 'New trip' : 'Edit trip', `<form class="form" novalidate>
+      <div class="fields">
+        <label class="field"><span>Destination</span><input name="name" value="${esc(d.name)}" placeholder="e.g. Hà Giang, Đà Lạt" maxlength="80"></label>
+        <label class="field"><span>First day (optional)</span><input type="date" name="start" value="${d.start}"></label>
+        <label class="field"><span>Number of days</span><input name="days" type="number" inputmode="numeric" min="${Math.max(1, maxUsed)}" max="60" value="${d.days}"></label>
+        <label class="field"><span>Buddy's name</span><input name="buddy" value="${esc(d.buddy)}" placeholder="Buddy" maxlength="30"></label>
+      </div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Create trip' : 'Save'}</button></div>
+    </form>`, body => {
+      const form = body.querySelector('form'), e = form.elements;
+      if (isNew) setTimeout(() => e.name.focus(), 60);
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const name = e.name.value.trim();
+        if (!name) return toast('Type the destination');
+        const days = Math.round(+e.days.value);
+        if (!(days >= 1 && days <= 60)) return toast('Days must be 1 to 60');
+        if (days < maxUsed) return toast(`Day ${maxUsed} has costs. Move or delete them first`);
+        const v = { name, start: e.start.value || '', days, buddy: e.buddy.value.trim() };
+        if (isNew) { const id = uid(); D.trips.push({ id, created: Date.now(), entries: [], ...v }); S.page = id; }
+        else Object.assign(D.trips.find(x => x.id === t.id), v);
+        save(); closeSheet(); scrollTo(0, 0); toast(isNew ? 'Trip created' : 'Saved');
+      });
+      const del = form.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm(`Delete the trip “${t.name}” and its ${t.entries.length} cost${t.entries.length === 1 ? '' : 's'}?`)) return;
+        D.trips = D.trips.filter(x => x.id !== t.id); S.page = 'trips';
+        save(); closeSheet(); toast('Trip deleted');
+      });
+    });
+  }
+  function tripCostSheet(t, entry, day) {
+    const isNew = !entry;
+    const d = entry ? { ...entry } : { day: day || 1, service: 'food', desc: '', amount: NaN, payer: S.lastPayer || 'me' };
+    const def = '';
+    openSheet(isNew ? `Add cost · Day ${d.day}` : 'Edit cost', `<form class="form" novalidate>
+      <div class="seg">${[['me', 'I paid'], ['buddy', buddyName(t) + ' paid'], ['both', 'Half each']].map(([v, l]) => `<label><input type="radio" name="payer" value="${v}" ${d.payer === v ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>
+      <div class="amount-box"><input name="amount" data-calc inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount" value="${fmtIn(d.amount)}"><span class="cur">vnđ</span></div>
+      <p class="hint center calc-hint" style="margin-top:0"></p>
+      <div class="cat-grid" role="radiogroup" aria-label="Service">${SERVICES.map(([id, name, ic]) => `<label class="chip"><input type="radio" name="service" value="${id}" ${d.service === id ? 'checked' : ''}><span>${st(ic)}${esc(name)}</span></label>`).join('')}</div>
+      <div class="fields">
+        <label class="field"><span>Description</span><input name="desc" value="${esc(d.desc)}" placeholder="e.g. Phở bò, xe khách, homestay" maxlength="120"></label>
+        <label class="field"><span>Day</span><select name="day">${Array.from({ length: t.days }, (_, i) => `<option value="${i + 1}" ${d.day === i + 1 ? 'selected' : ''}>Day ${i + 1}${t.start ? ' · ' + dayDate(t, i + 1) : ''}</option>`).join('')}</select></label>
+      </div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add' : 'Save'}</button></div>
+    </form>`, body => {
+      const form = body.querySelector('form'), e = form.elements;
+      calcHint(e.amount, e.amount.parentElement.nextElementSibling, def);
+      if (isNew) setTimeout(() => e.amount.focus(), 60);
+      form.addEventListener('submit', ev => {
+        ev.preventDefault();
+        const amount = parseAmount(e.amount.value);
+        if (!(amount > 0)) return toast('Enter an amount');
+        const v = { amount, payer: form.querySelector('input[name=payer]:checked').value, service: (form.querySelector('input[name=service]:checked') || {}).value || 'other', desc: e.desc.value.trim(), day: +e.day.value };
+        const trip = D.trips.find(x => x.id === t.id);
+        if (isNew) trip.entries.push({ id: uid(), created: Date.now(), ...v });
+        else Object.assign(trip.entries.find(x => x.id === d.id), v);
+        S.lastPayer = v.payer;
+        save(); closeSheet(); toast(isNew ? 'Added' : 'Saved');
+      });
+      const del = form.querySelector('[data-del]');
+      if (del) del.addEventListener('click', () => {
+        if (!confirm('Delete this cost?')) return;
+        const trip = D.trips.find(x => x.id === t.id);
+        trip.entries = trip.entries.filter(x => x.id !== d.id);
         save(); closeSheet(); toast('Deleted');
       });
     });
@@ -829,7 +979,15 @@
     if (!el || el.disabled) return;
     const a = el.dataset.action, id = el.dataset.id;
     switch (a) {
-      case 'tab': if (sheetRoot.innerHTML) closeSheet(); S.tab = el.dataset.tab; render(); scrollTo(0, 0); break;
+      case 'tab': if (sheetRoot.innerHTML) closeSheet(); S.page = null; S.tab = el.dataset.tab; render(); scrollTo(0, 0); break;
+      case 'open-trips': S.page = 'trips'; render(); scrollTo(0, 0); break;
+      case 'open-trip': S.page = id; render(); scrollTo(0, 0); break;
+      case 'trips-back': S.page = S.page && S.page !== 'trips' ? 'trips' : null; render(); scrollTo(0, 0); break;
+      case 'new-trip': tripSheet(null); break;
+      case 'edit-trip': tripSheet(D.trips.find(t => t.id === id)); break;
+      case 'add-trip-day': { const t = D.trips.find(x => x.id === id); if (t && t.days < 60) { t.days++; save(); render(); toast(`Day ${t.days} added`); } break; }
+      case 'new-trip-cost': { const t = D.trips.find(x => x.id === S.page); if (t) tripCostSheet(t, null, +el.dataset.day); break; }
+      case 'edit-trip-cost': { const t = D.trips.find(x => x.id === S.page); const en = t && t.entries.find(x => x.id === id); if (en) tripCostSheet(t, en); break; }
       case 'add': txSheet(null); break;
       case 'edit-tx': txSheet(D.transactions.find(t => t.id === id)); break;
       case 'transfer':

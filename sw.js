@@ -1,7 +1,7 @@
 // Offline support: serve the app from cache, refresh the cache in the background.
 // Bump VERSION whenever you change any app file so phones pick up the update.
-const VERSION = 'vi-v11';
-const ASSETS = ['./', './index.html', './styles.css?v=11', './app.js?v=11', './manifest.webmanifest',
+const VERSION = 'vi-v13';
+const ASSETS = ['./', './index.html', './styles.css?v=13', './app.js?v=13', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
   ...['00','01','02','03','10','11','12','13','20','21','22','23','30','31','32','33'].map(k => `./icons/shiba/s${k}.png`)];
 

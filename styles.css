@@ -307,3 +307,20 @@ input, select, textarea { max-width: 100%; }
 .sorting { -webkit-user-select: none; user-select: none; }
 
 .sort-item .row-title, .sort-item .row-sub { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+
+/* ---------- trips ---------- */
+.travel-card { display: flex; align-items: center; gap: 12px; background: linear-gradient(135deg, var(--soft), #ffffff 70%); border: 1px solid var(--line); }
+.travel-st { width: 58px; height: 58px; flex: none; }
+.chev { font-size: 26px; color: var(--accent); flex: none; padding-right: 2px; }
+.back { display: inline-flex; align-items: center; gap: 4px; margin: 4px 0 0 -2px; padding: 8px 10px 8px 2px; color: var(--accent); font-weight: 700; font-size: 16px; min-height: 44px; }
+.trip-card { display: flex; align-items: center; gap: 12px; }
+.trip-card .amt { align-self: center; }
+.trip-row { align-items: flex-start; }
+.trip-row .emo { margin-top: 2px; }
+.trip-amt { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.payer { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.payer.me { background: var(--accent); color: var(--accent-ink); }
+.payer.buddy { background: #d9f3fb; color: #00506b; }
+.payer.both { background: var(--line); color: var(--ink); }
+.day-card .card-head h2 { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.add-cost { margin-top: 10px; }
