@@ -104,7 +104,7 @@
   const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; save(); }, 400); };
   const flush = () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; save(); } };
 
-  const S = { page: null, tab: 'home', actMode: 'week', weekOff: 0, monthOff: 0, dreamMode: 'dreams', lastAcc: null };
+  const S = { page: null, openDays: {}, tab: 'home', actMode: 'week', weekOff: 0, monthOff: 0, dreamMode: 'dreams', lastAcc: null };
 
   const cat = id => D.categories.find(c => c.id === id);
   const acc = id => D.accounts.find(a => a.id === id) || { name: '(deleted)' };
@@ -724,7 +724,7 @@
     }
     return { me, buddy, total: me + buddy };
   }
-  const dayDate = (t, n) => t.start ? dfmt(addDays(parseISO(t.start), n - 1), { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+  const dayDate = (t, n) => n === 0 ? 'Before the trip' : t.start ? dfmt(addDays(parseISO(t.start), n - 1), { weekday: 'short', day: 'numeric', month: 'short' }) : '';
   const tripDates = t => t.start ? `${dfmt(parseISO(t.start), { day: 'numeric', month: 'short' })} – ${dfmt(addDays(parseISO(t.start), t.days - 1), { day: 'numeric', month: 'short', year: 'numeric' })} · ${t.days} day${t.days > 1 ? 's' : ''}` : `${t.days} day${t.days > 1 ? 's' : ''}`;
   function settleLine(t, x) {
     const diff = Math.round(x.me - x.total / 2);
@@ -750,23 +750,41 @@
         <span class="amt">${VND(x.total)}</span>
       </button>`; }).join('') || `<button class="card empty" data-action="new-trip">${st('s22')}Add your first destination</button>`}`;
   }
+  // which trip day is today: 0 before the first day, null once it is over or when there is no date
+  function tripToday(t) {
+    if (!t.start) return null;
+    const n = Math.round((today0() - parseISO(t.start)) / 864e5) + 1;
+    return n < 1 ? 0 : n <= t.days ? n : null;
+  }
+  // open days are remembered per trip while the app is running
+  function openDays(t) {
+    if (!S.openDays[t.id]) { const n = tripToday(t); S.openDays[t.id] = new Set(n === null ? [] : [n]); }
+    return S.openDays[t.id];
+  }
   function vTrip(t) {
     const x = tripTotals(t);
     const bySvc = {};
     for (const e of t.entries) bySvc[e.service] = (bySvc[e.service] || 0) + e.amount;
     const days = [];
-    for (let n = 1; n <= t.days; n++) {
+    const open = openDays(t), now = tripToday(t);
+    for (let n = 0; n <= t.days; n++) {
       const es = t.entries.filter(e => e.day === n).sort((a, b) => (a.created || 0) - (b.created || 0));
-      const dx = tripTotals({ entries: es });
+      const dx = tripTotals({ entries: es }), isOpen = open.has(n);
       days.push(`<section class="card day-card">
-        <div class="card-head"><h2>Day ${n}${t.start ? ` <span class="muted small">${dayDate(t, n)}</span>` : ''}</h2><span class="muted small">${es.length ? VND(dx.total) : ''}</span></div>
-        ${es.length ? `<div class="list">${es.map(e => { const sv = service(e.service); return `
+        <div class="day-bar">
+          <button class="day-toggle" data-action="toggle-day" data-day="${n}" aria-expanded="${isOpen}" aria-controls="day-${n}">
+            <span class="day-chev" aria-hidden="true">›</span>
+            <span class="row-main"><span class="day-name">Day ${n} <span class="muted small">${dayDate(t, n)}</span>${n > 0 && n === now ? ' <span class="tag">Today</span>' : ''}</span>
+            <span class="row-sub" style="display:block">${es.length ? `${VND(dx.total)} · ${es.length} cost${es.length > 1 ? 's' : ''}` : 'No costs yet'}</span></span>
+          </button>
+          <button class="day-add" data-action="new-trip-cost" data-day="${n}" aria-label="Add cost to day ${n}">＋</button>
+        </div>
+        <div class="day-body" id="day-${n}" ${isOpen ? '' : 'hidden'}>${es.length ? `<div class="list">${es.map(e => { const sv = service(e.service); return `
           <button class="row trip-row" data-action="edit-trip-cost" data-id="${e.id}">
             <span class="emo">${st(sv[2])}</span>
             <span class="row-main"><span class="row-title" style="display:block;white-space:normal">${esc(e.desc || sv[1])}</span><span class="row-sub" style="display:block">${esc(sv[1])}</span></span>
             <span class="trip-amt"><span class="amt">${VND(e.amount)}</span><span class="payer ${e.payer || 'me'}">${esc(payerLabel(t, e.payer))}</span></span>
-          </button>`; }).join('')}</div>` : '<p class="empty-txt">No costs yet.</p>'}
-        <button class="btn sm add-cost" data-action="new-trip-cost" data-day="${n}">＋ Add cost</button>
+          </button>`; }).join('')}</div>` : `<p class="empty-txt">${n === 0 ? 'Tickets, bookings and shopping you pay for before you go.' : 'Tap ＋ to add a cost.'}</p>`}</div>
       </section>`);
     }
     return `${backBar('Trips')}
@@ -778,7 +796,7 @@
         <div class="stat"><p class="label"><b>Total (both)</b></p><p class="v pos">${VND(x.total)}</p></div>
       </div>
       ${x.total ? `<p class="hint">${settleLine(t, x)}</p>` : ''}
-      ${Object.keys(bySvc).length ? `<div style="margin-top:12px">${Object.entries(bySvc).sort((a, b) => b[1] - a[1]).map(([k, v]) => { const sv = service(k), p = v / x.total * 100; return `<div class="cat-row"><span class="emo">${st(sv[2])}</span><div class="cat-main"><div class="cat-top"><span>${esc(sv[1])}</span><span class="muted">${VND(v)} · ${Math.round(p)}%</span></div><div class="meter"><i style="width:${p}%"></i></div></div></div>`; }).join('')}</div>` : ''}
+      ${Object.keys(bySvc).length ? `<details class="svc"><summary>By service</summary>${Object.entries(bySvc).sort((a, b) => b[1] - a[1]).map(([k, v]) => { const sv = service(k), p = v / x.total * 100; return `<div class="cat-row"><span class="emo">${st(sv[2])}</span><div class="cat-main"><div class="cat-top"><span>${esc(sv[1])}</span><span class="muted">${VND(v)} · ${Math.round(p)}%</span></div><div class="meter"><i style="width:${p}%"></i></div></div></div>`; }).join('')}</details>` : ''}
     </section>
     ${days.join('')}
     <button class="btn" style="width:100%;margin-bottom:14px" data-action="add-trip-day" data-id="${t.id}">＋ Add day ${t.days + 1}</button>`;
@@ -820,7 +838,7 @@
   }
   function tripCostSheet(t, entry, day) {
     const isNew = !entry;
-    const d = entry ? { ...entry } : { day: day || 1, service: 'food', desc: '', amount: NaN, payer: S.lastPayer || 'me' };
+    const d = entry ? { ...entry } : { day: day ?? 1, service: 'food', desc: '', amount: NaN, payer: S.lastPayer || 'me' };
     const def = '';
     openSheet(isNew ? `Add cost · Day ${d.day}` : 'Edit cost', `<form class="form" novalidate>
       <div class="seg">${[['me', 'I paid'], ['buddy', buddyName(t) + ' paid'], ['both', 'Half each']].map(([v, l]) => `<label><input type="radio" name="payer" value="${v}" ${d.payer === v ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>
@@ -829,7 +847,7 @@
       <div class="cat-grid" role="radiogroup" aria-label="Service">${SERVICES.map(([id, name, ic]) => `<label class="chip"><input type="radio" name="service" value="${id}" ${d.service === id ? 'checked' : ''}><span>${st(ic)}${esc(name)}</span></label>`).join('')}</div>
       <div class="fields">
         <label class="field"><span>Description</span><input name="desc" value="${esc(d.desc)}" placeholder="e.g. Phở bò, xe khách, homestay" maxlength="120"></label>
-        <label class="field"><span>Day</span><select name="day">${Array.from({ length: t.days }, (_, i) => `<option value="${i + 1}" ${d.day === i + 1 ? 'selected' : ''}>Day ${i + 1}${t.start ? ' · ' + dayDate(t, i + 1) : ''}</option>`).join('')}</select></label>
+        <label class="field"><span>Day</span><select name="day">${Array.from({ length: t.days + 1 }, (_, n) => `<option value="${n}" ${d.day === n ? 'selected' : ''}>Day ${n}${dayDate(t, n) ? ' · ' + dayDate(t, n) : ''}</option>`).join('')}</select></label>
       </div>
       <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add' : 'Save'}</button></div>
     </form>`, body => {
@@ -845,6 +863,7 @@
         if (isNew) trip.entries.push({ id: uid(), created: Date.now(), ...v });
         else Object.assign(trip.entries.find(x => x.id === d.id), v);
         S.lastPayer = v.payer;
+        openDays(trip).add(v.day);
         save(); closeSheet(); toast(isNew ? 'Added' : 'Saved');
       });
       const del = form.querySelector('[data-del]');
@@ -986,6 +1005,14 @@
       case 'new-trip': tripSheet(null); break;
       case 'edit-trip': tripSheet(D.trips.find(t => t.id === id)); break;
       case 'add-trip-day': { const t = D.trips.find(x => x.id === id); if (t && t.days < 60) { t.days++; save(); render(); toast(`Day ${t.days} added`); } break; }
+      case 'toggle-day': {
+        const t = D.trips.find(x => x.id === S.page); if (!t) break;
+        const n = +el.dataset.day, set = openDays(t), show = !set.has(n);
+        if (show) set.add(n); else set.delete(n);
+        el.setAttribute('aria-expanded', show);
+        document.getElementById('day-' + n).hidden = !show;
+        break;
+      }
       case 'new-trip-cost': { const t = D.trips.find(x => x.id === S.page); if (t) tripCostSheet(t, null, +el.dataset.day); break; }
       case 'edit-trip-cost': { const t = D.trips.find(x => x.id === S.page); const en = t && t.entries.find(x => x.id === id); if (en) tripCostSheet(t, en); break; }
       case 'add': txSheet(null); break;

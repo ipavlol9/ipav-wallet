@@ -322,5 +322,17 @@ input, select, textarea { max-width: 100%; }
 .payer.me { background: var(--accent); color: var(--accent-ink); }
 .payer.buddy { background: #d9f3fb; color: #00506b; }
 .payer.both { background: var(--line); color: var(--ink); }
-.day-card .card-head h2 { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.add-cost { margin-top: 10px; }
+.day-card { padding: 8px 12px 8px 8px; margin-bottom: 10px; }
+.day-bar { display: flex; align-items: center; gap: 8px; }
+.day-toggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 52px; text-align: left; }
+.day-chev { flex: none; width: 24px; text-align: center; font-size: 24px; line-height: 1; color: var(--muted); transition: transform .15s; }
+.day-toggle[aria-expanded="true"] .day-chev { transform: rotate(90deg); }
+.day-name { display: block; font-weight: 700; font-size: 17px; }
+.day-add { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 22px; font-weight: 700; }
+.day-add:active { transform: scale(.95); }
+.day-body { padding: 4px 4px 4px 8px; margin-top: 6px; border-top: 1px solid var(--line); }
+.svc { margin-top: 12px; }
+.svc summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; color: var(--accent); font-weight: 650; font-size: 15px; cursor: pointer; list-style: none; }
+.svc summary::-webkit-details-marker { display: none; }
+.svc summary::after { content: '›'; font-size: 22px; color: var(--muted); transition: transform .15s; }
+.svc[open] summary::after { transform: rotate(90deg); }
