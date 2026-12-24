@@ -2,6 +2,7 @@
 (() => {
   /* ---------- helpers ---------- */
   const KEY = 'vi.costtracker.v1';
+  const APP_VERSION = ((document.currentScript && document.currentScript.src.match(/v=(\d+)/)) || [])[1] || '?';
   const pad = n => String(n).padStart(2, '0');
   const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
@@ -928,7 +929,8 @@
         <button class="btn" data-action="import">${st(ICON.importI)}Import backup or past data (.json)</button>
         <button class="btn" data-action="csv">${st(ICON.csv)}Export entries for Excel (.csv)</button>
       </div><p class="fine">Last backup: ${lb}. Your data is stored only on this device, so export a backup now and then and keep it in Files, iCloud or Drive.</p></div>
-      <div class="set-group"><h3>Danger zone</h3><button class="btn danger" style="width:100%" data-action="reset">Erase all data</button></div>`);
+      <div class="set-group"><h3>Danger zone</h3><button class="btn danger" style="width:100%" data-action="reset">Erase all data</button></div>
+      <p class="fine center">Version ${APP_VERSION}</p>`);
   }
 
   /* ---------- backup ---------- */
@@ -1173,7 +1175,21 @@
 
   /* ---------- start ---------- */
   render();
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    // When a new version has been downloaded, switch to it, but never while something is being typed.
+    const hadVersion = !!navigator.serviceWorker.controller;
+    let updateReady = false;
+    const busy = () => sheetRoot.classList.contains('open') || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+    const applyUpdate = () => { if (!updateReady || busy()) return; updateReady = false; flush(); location.reload(); };
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadVersion) { updateReady = true; applyUpdate(); } });
+    navigator.serviceWorker.register('sw.js').then(reg => {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        applyUpdate();
+        reg.update().catch(() => {});
+      });
+    }).catch(() => {});
+  }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
   let tt;
