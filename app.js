@@ -411,16 +411,27 @@
 
   /* ---------- sheets ---------- */
   const sheetRoot = document.getElementById('sheet-root');
+  let sheetClosing = false; // a second tap while the sheet slides away must not save twice
   function openSheet(title, body, mount) {
+    sheetClosing = false;
     sheetRoot.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="grabber"></div><div class="sheet-head"><h2>${esc(title)}</h2><button class="icon-btn" data-action="close-sheet" aria-label="Close">✕</button></div><div class="sheet-body">${body}</div></div>`;
     document.body.classList.add('locked');
     requestAnimationFrame(() => requestAnimationFrame(() => sheetRoot.classList.add('open')));
     if (mount) mount(sheetRoot.querySelector('.sheet-body'));
+    // Add/Save lives in the pinned title bar, so it is reachable without scrolling. It presses the form's own (hidden) button.
+    const submit = sheetRoot.querySelector('.sheet-body button[type=submit]');
+    if (submit) {
+      const head = sheetRoot.querySelector('.sheet-head');
+      head.classList.add('has-submit');
+      head.prepend(head.querySelector('.icon-btn'));
+      head.insertAdjacentHTML('beforeend', `<button class="btn primary head-submit" data-action="submit-sheet">${esc(submit.textContent)}</button>`);
+    }
   }
   function closeSheet() {
+    sheetClosing = true;
     sheetRoot.classList.remove('open');
     document.body.classList.remove('locked');
-    setTimeout(() => { if (!sheetRoot.classList.contains('open')) sheetRoot.innerHTML = ''; }, 280);
+    setTimeout(() => { if (sheetClosing) sheetRoot.innerHTML = ''; }, 280);
     render();
   }
   const accOptions = (sel, none) => (none ? `<option value="" ${!sel ? 'selected' : ''}>No account (doesn't change balances)</option>` : '') + D.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} · ${VND(accBalance(a))}</option>`).join('');
@@ -536,7 +547,7 @@
       <p class="hint" style="margin:0 2px 14px">Type what each account has now. You can type a formula like Excel, e.g. <b>7710449 − 1500000 + 1150000</b> or <b>800k × 6</b>. The difference is saved as a balance update.</p>
       ${D.accounts.map(a => { const f = liveFormula(a); return `<div class="bal-row"><span class="emo">${st(ICON.account)}</span><div class="field"><span>${esc(a.name)} · now ${VND(accBalance(a))}</span><input name="${a.id}" data-calc inputmode="decimal" autocomplete="off" value="${esc(f || fmtIn(accBalance(a)))}" aria-label="${esc(a.name)} balance"><p class="hint calc-hint" style="margin:4px 2px 0"></p></div></div>`; }).join('')}
       <label class="field"><span>Note (optional)</span><input name="__note" placeholder="e.g. Salary, bank interest" maxlength="160"></label>
-      <div class="actions"><button class="btn primary" type="submit">Save balances</button></div>
+      <div class="actions"><button class="btn primary" type="submit">Save</button></div>
     </form>`, body => {
       const form = body.querySelector('form');
       body.querySelectorAll('[data-calc]').forEach(inp => calcHint(inp, inp.nextElementSibling, '', true));
@@ -637,7 +648,7 @@
         <div class="field"><span>Current balance</span><input name="bal" data-calc inputmode="decimal" value="${a ? esc(liveFormula(a) || fmtIn(accBalance(a))) : ''}" placeholder="0" aria-label="Current balance"><p class="hint calc-hint" style="margin:4px 2px 0"></p></div>
         <p class="hint" style="margin:-4px 2px 0">${a ? 'Change it to match your real balance. Formulas like 7710449 − 1500000 work. The difference is saved as a balance update.' : 'What is in this account today. Use - for debt. Formulas work too.'}</p>
       </div>
-      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add account' : 'Save'}</button></div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Add' : 'Save'}</button></div>
     </form>`, body => {
       const form = body.querySelector('form');
       calcHint(form.elements.bal, form.elements.bal.nextElementSibling, '', true);
@@ -813,7 +824,7 @@
         <label class="field"><span>Number of days</span><input name="days" type="number" inputmode="numeric" min="${Math.max(1, maxUsed)}" max="60" value="${d.days}"></label>
         <label class="field"><span>Buddy's name</span><input name="buddy" value="${esc(d.buddy)}" placeholder="Buddy" maxlength="30"></label>
       </div>
-      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Create trip' : 'Save'}</button></div>
+      <div class="actions">${delBtn(isNew)}<button class="btn primary" type="submit">${isNew ? 'Create' : 'Save'}</button></div>
     </form>`, body => {
       const form = body.querySelector('form'), e = form.elements;
       if (isNew) setTimeout(() => e.name.focus(), 60);
@@ -1072,6 +1083,7 @@
         if (!confirm('Erase ALL data on this device? This cannot be undone.')) break;
         if (!confirm('Really erase everything? Export a backup first if you might need it.')) break;
         D = fresh(); save(); closeSheet(); toast('All data erased'); break;
+      case 'submit-sheet': if (!sheetClosing) sheetRoot.querySelector('.sheet-body button[type=submit]')?.click(); break;
       case 'close-sheet': closeSheet(); break;
     }
   });

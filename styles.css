@@ -336,3 +336,13 @@ input, select, textarea { max-width: 100%; }
 .svc summary::-webkit-details-marker { display: none; }
 .svc summary::after { content: '›'; font-size: 22px; color: var(--muted); transition: transform .15s; }
 .svc[open] summary::after { transform: rotate(90deg); }
+
+/* pinned title bar with the Add/Save button */
+.sheet-head { position: sticky; top: 0; z-index: 3; margin: 0 -16px 8px; padding: 6px 16px; background: var(--card); }
+.sheet-head.has-submit { gap: 10px; }
+.sheet-head.has-submit h2 { flex: 1; min-width: 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet .sheet-head.has-submit .icon-btn { width: 44px; height: 44px; }
+.head-submit { flex: none; min-width: 84px; min-height: 44px; padding: 10px 20px; border-radius: 99px; }
+.sheet-body .actions button[type="submit"] { display: none; }
+#sheet-root .sheet { padding-top: 0; }
+.grabber { margin-top: 10px; margin-bottom: 4px; }

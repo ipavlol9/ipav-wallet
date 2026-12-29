@@ -1,8 +1,8 @@
 // Offline support: serve the app from cache, refresh the cache in the background.
 // GitHub Pages lets browsers keep files for 10 minutes, so both fetches below skip that copy.
 // Bump VERSION whenever you change any app file so phones pick up the update.
-const VERSION = 'vi-v15';
-const ASSETS = ['./', './index.html', './styles.css?v=15', './app.js?v=15', './manifest.webmanifest',
+const VERSION = 'vi-v16';
+const ASSETS = ['./', './index.html', './styles.css?v=16', './app.js?v=16', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
   ...['00','01','02','03','10','11','12','13','20','21','22','23','30','31','32','33'].map(k => `./icons/shiba/s${k}.png`)];
 
