@@ -1194,13 +1194,16 @@
     const busy = () => sheetRoot.classList.contains('open') || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
     const applyUpdate = () => { if (!updateReady || busy()) return; updateReady = false; flush(); location.reload(); };
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadVersion) { updateReady = true; applyUpdate(); } });
-    navigator.serviceWorker.register('sw.js').then(reg => {
+    // Look for updates only after the app is on screen, so opening it never waits for the network.
+    const start = () => navigator.serviceWorker.register('sw.js').then(reg => {
+      setTimeout(() => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('refresh'); }, 3000);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState !== 'visible') return;
         applyUpdate();
         reg.update().catch(() => {});
       });
     }).catch(() => {});
+    window.addEventListener('load', () => setTimeout(start, hadVersion ? 1000 : 0));
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
